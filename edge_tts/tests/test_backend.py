@@ -42,6 +42,17 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.client.put("/api/preferences",json={},headers={"Origin":"https://wrong.example"}).status_code,403)
         self.assertEqual(self.client.put("/api/preferences",json={},headers={"Host":"edge.scenebuilder.online"}).status_code,403)
         self.assertEqual(self.client.post("/api/jobs",content="x"*262145,headers={"Content-Type":"application/json"}).status_code,413)
+    def test_support_link(self):
+        html=self.client.get("/").text
+        self.assertIn('class="support-card"',html)
+        self.assertIn('WhatsApp Support',html)
+        self.assertIn('+92 344 2277804',html)
+        self.assertEqual(html.count('href="https://wa.me/923442277804"'),2)
+        self.assertEqual(html.count('rel="noopener noreferrer"'),2)
+        css=self.client.get("/static/style.css").text
+        self.assertIn('#25D366',css)
+        self.assertIn('.mobile-support',css)
+
     def test_queue_and_idempotency(self):
         body,id=self.submit()
         self.assertEqual(self.client.post("/api/jobs",json=body).json()["id"],id)

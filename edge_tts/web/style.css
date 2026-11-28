@@ -3,3 +3,18 @@
 .voice-controls{margin-top:22px;display:grid;gap:8px}.control-heading,.control-label{display:flex;align-items:center;justify-content:space-between;gap:8px}.control-heading h2{margin:0}.control-heading button{font-size:12px;padding:4px 9px}.control-label{font-weight:550;font-size:13px;margin-top:8px}.control-label output{font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}.voice-controls input[type=range]{width:100%;margin:0 0 9px;accent-color:var(--text);cursor:pointer}.voice-controls input:disabled{opacity:.5;cursor:default}
 
 .retention-notice{font-size:12px;line-height:1.45;color:#b42318;margin:0 0 10px;overflow-wrap:anywhere}[data-theme=dark] .retention-notice{color:#fca5a5}
+
+/* Support stays in the lower sidebar; a compact link is available when the sidebar is hidden. */
+.navigation{display:flex;flex-direction:column;overflow:auto}
+.support-card{margin-top:auto;margin-bottom:clamp(12px,10vh,110px);padding:10px 8px;border:1px solid var(--line);border-radius:10px;background:var(--panel);flex:none}
+.support-card h2{font-size:13px;margin:0 0 4px}
+.support-card p{font-size:11px;line-height:1.45;color:var(--muted);margin:0 0 10px}
+.support-card .support-number{text-align:center;overflow-wrap:anywhere;margin:7px 0 0;font-size:10px}
+.support-whatsapp,.mobile-support{display:flex;align-items:center;justify-content:center;gap:5px;background:#25D366;color:#fff;text-decoration:none;border:1px solid #20bd5a;border-radius:7px;font-weight:650;line-height:1.25;text-shadow:0 1px 2px #075e54}
+.support-whatsapp{padding:8px 4px;font-size:11px;text-align:center}
+.support-whatsapp svg,.mobile-support svg{width:17px;height:17px;flex:none;filter:drop-shadow(0 1px 1px #075e54)}
+.support-whatsapp:hover,.mobile-support:hover{background:#087e3e;border-color:#087e3e}
+.mobile-support{display:none;padding:6px}
+@media(max-width:1050px){.support-card{padding:8px 5px}.support-whatsapp{flex-wrap:wrap}}
+@media(max-width:760px){.navigation{display:none}.mobile-support{display:flex}}
+@media(prefers-contrast:more){.support-whatsapp,.mobile-support{background:#087e3e;border-color:#087e3e}}
