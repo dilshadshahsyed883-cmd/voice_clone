@@ -114,6 +114,23 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             elif p.is_dir(): shutil.rmtree(p)
             else: p.unlink()
 
+    def expire_audio(retry_pending=False):
+        expired=store.expire_completed()
+        # Tombstones survive a crash or failed unlink; periodically retry.
+        ids=store.tombstones() if retry_pending else expired
+        for id in ids:
+            try:
+                clean(id)
+                store.prune_tombstone(id)
+            except (OSError,Missing): LOG.warning("Pending file cleanup for %s",id)
+
+    async def retention_worker():
+        while not stop.is_set():
+            try: expire_audio(retry_pending=True)
+            except Exception: LOG.exception("Audio retention sweep failed")
+            try: await asyncio.wait_for(stop.wait(),timeout=30)
+            except asyncio.TimeoutError: pass
+
     def storage_size():
         return sum(p.stat().st_size for p in root.rglob("*") if not p.is_symlink() and p.is_file())
 
@@ -166,27 +183,24 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         safe_dirs(); lockpath=root/"service.lock"
         if lockpath.is_symlink(): raise RuntimeError("Unsafe service lock")
         fd=os.open(lockpath,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-        task=None
+        task=None; retention_task=None
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             store=Store(root); sessions=Sessions(store.session_key); store.recover()
-            for id in store.tombstones():
-                try:
-                    clean(id)
-                    store.prune_tombstone(id)
-                except OSError: LOG.warning("Pending file cleanup for %s",id)
+            expire_audio(retry_pending=True)
             for orphan in out.glob('bulk-*.zip'):
                 if orphan.is_file() and not orphan.is_symlink(): orphan.unlink()
             # Tombstones retained for duplicate protection and cleanup on restart.
             stop.clear()
+            retention_task=asyncio.create_task(retention_worker())
             if start_worker: task=asyncio.create_task(worker())
             app.state.store=store
             yield
         finally:
             stop.set(); wake.set()
-            if task:
-                task.cancel()
-                await asyncio.gather(task,return_exceptions=True)
+            tasks=[t for t in (task,retention_task) if t is not None]
+            for t in tasks: t.cancel()
+            if tasks: await asyncio.gather(*tasks,return_exceptions=True)
             os.close(fd)
 
     app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
@@ -223,6 +237,9 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             if owner is None:
                 return JSONResponse({"detail":"Workspace session required; reload the page"},401,headers={"Cache-Control":"no-store"})
             request.state.owner=owner
+        # Enforce the expiry at access time as well as during periodic sweeps.
+        if store is not None and (path=="/api/jobs" or path.startswith(("/api/jobs/","/s/"))):
+            expire_audio()
         response=await call_next(request)
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["Referrer-Policy"]="no-referrer"

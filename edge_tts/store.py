@@ -1,6 +1,6 @@
 """SQLite persistence for a single isolated Edge TTS service."""
 from __future__ import annotations
-import json, math, sqlite3, uuid, secrets
+import json, math, sqlite3, uuid, secrets, time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,6 +9,7 @@ from .core import split_script, PRODUCTION_CHUNK
 ACTIVE = ("queued", "processing")
 MAX_ACTIVE = 20
 MAX_HISTORY = 200
+AUDIO_TTL_SECONDS = 5 * 60 * 60
 LEGACY_OWNER = 'legacy-private-archive'
 DEFAULT_PREFS = {"voice_id":"", "favorites":[], "filters":{"gender":"","language":"","country":""}, "only_favorites":False,"rate":0,"pitch":0,"volume":0}
 
@@ -63,6 +64,12 @@ class Store:
             if key is None or not isinstance(key[0],bytes) or len(key[0])!=32:
                 raise RuntimeError("Private workspace signing key missing")
             self.session_key=key[0]
+            # For already-completed private jobs, exact completion was not
+            # recorded previously. Use last update as a conservative fallback.
+            if "expires_at" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN expires_at INTEGER")
+                db.execute("UPDATE jobs SET expires_at=COALESCE(CAST(strftime('%s',updated_at) AS INTEGER),?)+? WHERE status='completed' AND deleted=0 AND owner_id<>?",(int(time.time()),AUDIO_TTL_SECONDS,LEGACY_OWNER))
+            db.execute("CREATE INDEX IF NOT EXISTS job_expiry ON jobs(status,deleted,expires_at)")
             db.execute("PRAGMA user_version=2")
 
     @contextmanager
@@ -157,7 +164,7 @@ class Store:
 
     def finish(self,id,duration):
         with self.tx() as db:
-            db.execute("UPDATE jobs SET status='completed',duration_seconds=?,completed_chunks=total_chunks,error='',updated_at=? WHERE id=? AND status='processing'",(duration,now(),id))
+            db.execute("UPDATE jobs SET status='completed',duration_seconds=?,completed_chunks=total_chunks,error='',updated_at=?,expires_at=? WHERE id=? AND status='processing'",(duration,now(),int(time.time())+AUDIO_TTL_SECONDS,id))
 
     def fail(self,id,message):
         with self.tx() as db:
@@ -186,6 +193,14 @@ class Store:
                 if not row: raise Missing("Narration not found")
                 if row["status"] in ACTIVE: raise Conflict("Active jobs cannot be deleted")
             db.executemany("UPDATE jobs SET deleted=1,deleted_at=?,share_token=NULL,script='',title='',error='' WHERE id=? AND owner_id=?",[(now(),id,owner) for id in ids])
+
+    def expire_completed(self, timestamp=None):
+        """Atomically hide expired audio and revoke public shares before file cleanup."""
+        timestamp=int(time.time() if timestamp is None else timestamp)
+        with self.tx() as db:
+            ids=[r[0] for r in db.execute("SELECT id FROM jobs WHERE deleted=0 AND status='completed' AND owner_id<>? AND expires_at IS NOT NULL AND expires_at<=?",(LEGACY_OWNER,timestamp))]
+            db.executemany("UPDATE jobs SET deleted=1,deleted_at=?,share_token=NULL,script='',title='',error='' WHERE id=? AND deleted=0 AND status='completed'",[(now(),id) for id in ids])
+            return ids
 
     def tombstones(self):
         with self.tx() as db:

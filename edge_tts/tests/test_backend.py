@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from edge_tts.run import create_app, render_profile, job_reservation, JOB_RESERVE, DATA_LIMIT, MIN_FREE
 from edge_tts.core import split_script, PRODUCTION_CHUNK
 from edge_tts.engine import work_signature
-from edge_tts.store import Store, LEGACY_OWNER
+from edge_tts.store import Store, LEGACY_OWNER, AUDIO_TTL_SECONDS
 from edge_tts.sessions import Sessions, COOKIE_NAME, SESSION_AGE
 
 class Catalog:
@@ -172,6 +172,52 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(other.get("/api/preferences",headers={"Cookie":COOKIE_NAME+"="+value}).status_code,401)
         finally:
             other.close()
+
+    def test_five_hour_retention_and_share_revocation(self):
+        _,jid=self.submit("expires")
+        _,queued=self.submit("queued")
+        store=self.app.state.store
+        self.assertEqual(store.claim()["id"],jid)
+        with patch("edge_tts.store.time.time",return_value=100000):
+            store.finish(jid,1)
+        job=store.get(jid,owner=self.owner)
+        self.assertEqual(job["expires_at"],100000+5*3600)
+        self.assertEqual(AUDIO_TTL_SECONDS,18000)
+        audio=self.root/"audio"/(jid+".mp3");audio.write_bytes(b"test audio")
+        cache=self.root/"cache"/(jid+"-test");cache.mkdir();(cache/"chunk").write_bytes(b"cache")
+        # Use a current expiry for API tests, then advance to the exact deadline.
+        with store.tx() as db:
+            db.execute("UPDATE jobs SET expires_at=? WHERE id=?",(int(time.time())+18000,jid))
+        deadline=store.get(jid,owner=self.owner)["expires_at"]
+        self.assertEqual(store.expire_completed(deadline-1),[])
+        share=self.client.post("/api/jobs/"+jid+"/share").json()["url"].rsplit("/",1)[-1]
+        self.assertEqual(self.client.patch("/api/jobs/"+jid,json={"title":"Renamed"}).status_code,204)
+        self.assertEqual(store.get(jid,owner=self.owner)["expires_at"],deadline)
+        self.assertEqual(self.client.get("/s/"+share).status_code,200)
+        with store.tx() as db:
+            db.execute("UPDATE jobs SET expires_at=? WHERE id=?",(int(time.time())-1,jid))
+            db.execute("UPDATE jobs SET expires_at=? WHERE id=?",(int(time.time())-1,queued))
+        self.assertEqual(self.client.get("/s/"+share).status_code,404)
+        self.assertEqual(self.client.get("/api/jobs/"+jid+"/audio").status_code,404)
+        self.assertFalse(audio.exists());self.assertFalse(cache.exists())
+        items=self.client.get("/api/jobs").json()["items"]
+        self.assertEqual([j["id"] for j in items],[queued])
+        self.assertEqual(store.get(queued,owner=self.owner)["status"],"queued")
+        self.assertEqual(self.client.get("/api/preferences").status_code,200)
+
+    def test_retention_startup_cleanup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);store=Store(root)
+            signer=Sessions(store.session_key);owner=signer.owner(signer.issue())
+            job=store.submit(str(uuid.uuid4()),"old",{"id":"ur-PK-UzmaNeural","name":"Uzma"},owner=owner)
+            jid=job["id"];store.claim();store.finish(jid,1)
+            with store.tx() as db:
+                db.execute("UPDATE jobs SET expires_at=1 WHERE id=?",(jid,))
+            (root/"audio").mkdir();audio=root/"audio"/(jid+".mp3");audio.write_bytes(b"expired")
+            with TestClient(create_app(root,catalog=Catalog(),start_worker=False),base_url="https://testserver") as client:
+                self.assertFalse(audio.exists())
+                self.assertIn(jid,Store(root).tombstones())
+                self.assertEqual(client.get("/healthz").status_code,200)
 
     def test_storage_budget(self):
         self.assertEqual(DATA_LIMIT, 8*1024**3)
