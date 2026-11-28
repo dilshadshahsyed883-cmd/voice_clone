@@ -163,6 +163,15 @@ class BackendTests(unittest.TestCase):
         self.assertIsNone(signer.owner(token,now=1000+SESSION_AGE))
         tampered=token[:-1]+("0" if token[-1]!="0" else "1")
         self.assertIsNone(signer.owner(tampered,now=1000))
+        valid=signer.issue()
+        bad=valid[:-1]+("0" if valid[-1]!="0" else "1")
+        other=TestClient(self.app,base_url="https://testserver")
+        try:
+            for value in (bad,token):
+                self.assertEqual(other.get("/api/jobs",headers={"Cookie":COOKIE_NAME+"="+value}).status_code,401)
+                self.assertEqual(other.get("/api/preferences",headers={"Cookie":COOKIE_NAME+"="+value}).status_code,401)
+        finally:
+            other.close()
 
     def test_storage_budget(self):
         self.assertEqual(DATA_LIMIT, 8*1024**3)

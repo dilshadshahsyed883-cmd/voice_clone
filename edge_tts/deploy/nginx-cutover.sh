@@ -53,9 +53,11 @@ CONCAT_BEFORE="$(baseline concat.scenebuilder.online)"
 CLIP_BEFORE="$(baseline clip.scenebuilder.online)"
 [[ "$APP_BEFORE" =~ ^[234][0-9]{2}$ && "$CONCAT_BEFORE" =~ ^[234][0-9]{2}$ && "$CLIP_BEFORE" =~ ^[234][0-9]{2}$ ]] || fail 'Existing sites not reachable'
 CREATED=0; FINISHED=0; LINKED=0; MARKED=0
+JAR="$(mktemp /tmp/edge-https-cookie.XXXXXXXX)"
 cleanup(){
   rc=$?
   trap - EXIT
+  rm -f -- "$JAR"
   if (( FINISHED == 0 && CREATED == 1 )); then
     if (( LINKED == 1 )); then rm -f "$LINK"; fi
     if (( MARKED == 1 )); then rm -f "$MARK"; fi
@@ -99,8 +101,13 @@ ln -s "$SITE" "$LINK"; LINKED=1
 nginx -t
 systemctl reload nginx
 curl -fsS --max-time 10 --resolve "$HOST:443:127.0.0.1" "https://$HOST/healthz" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)=={"ok":True,"service":"edge-tts-web"} else 1)'
-for p in / /static/app.js /static/style.css /api/preferences /api/jobs; do
+for p in / /static/app.js /static/style.css; do
   [[ "$(curl -sS --max-time 10 --resolve "$HOST:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$HOST$p")" == 200 ]] || fail "HTTPS workspace check failed: $p"
+done
+curl -fsS --max-time 10 --resolve "$HOST:443:127.0.0.1" -c "$JAR" -o /dev/null "https://$HOST/api/session"
+for p in /api/preferences /api/jobs; do
+  [[ "$(curl -sS --max-time 10 --resolve "$HOST:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$HOST$p")" == 401 ]] || fail "Private route exposed: $p"
+  [[ "$(curl -sS --max-time 10 --resolve "$HOST:443:127.0.0.1" -b "$JAR" -o /dev/null -w '%{http_code}' "https://$HOST$p")" == 200 ]] || fail "Private route failed: $p"
 done
 [[ "$(baseline app.scenebuilder.online)" == "$APP_BEFORE" && "$(baseline concat.scenebuilder.online)" == "$CONCAT_BEFORE" && "$(baseline clip.scenebuilder.online)" == "$CLIP_BEFORE" ]] || fail 'Existing site response changed'
 ( set -o noclobber; printf '%s %s\n' "$(sha256sum "$SITE" | awk '{print $1}')" "$SHA" > "$MARK" ); MARKED=1

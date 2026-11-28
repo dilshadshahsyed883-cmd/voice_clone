@@ -227,7 +227,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["Referrer-Policy"]="no-referrer"
         response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        if request.url.path.startswith(("/api/","/s/")): response.headers["Cache-Control"]="no-store"
+        if request.url.path=="/" or request.url.path.startswith(("/api/","/s/")): response.headers["Cache-Control"]="no-store"
         return response
 
     app.mount("/static",StaticFiles(directory=WEB),name="static")
