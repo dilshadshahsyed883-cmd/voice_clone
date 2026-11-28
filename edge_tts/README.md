@@ -1,0 +1,22 @@
+# Voice.Scene — Edge TTS web studio
+
+Approved UI concept; implementation pending. This directory is the dedicated scope for the Edge TTS web application within voice_clone, not a GPU model runtime.
+
+## UI
+- One workspace: Edge TTS, large script editor, character count, Generate (proposed limit 20,000 characters).
+- Right-side Settings and History tabs. No separate queue dashboard.
+- Voice selection modal: search, two-column scrollable catalog, gender/language/country filters (All by default), favorites toggle, reset, sample playback, copy native voice ID, click to select and close.
+- Fetch all supported voices dynamically from Edge TTS; no English-only restriction or hardcoded voice count. Persist voice selection, filters and favorites.
+- History cards: script title, voice, status/progress, audio player and duration, download, share, restore script and voice, checkboxes, pagination. Three-dot menu on completed records: Rename and Delete only. Retry separately on failed jobs. Proposed bulk download/delete.
+- Restore does not regenerate; rename preserves script and audio.
+
+## Reuse
+Source reference: Rajudesktop main, edge_voice_studio/core.py, engine.py, store.py and corresponding tests. Adapt, do not modify Rajudesktop. Preserve sentence-aware splitting (default 2,600 characters), ordered MP3 merge, atomic chunk writes, rolling parallelism (desktop default 10; validate VPS limits), 240-second timeout and three total attempts per chunk. Preserve completed chunks on retry and verify output before completion. Remove English-only validation only in the new app. No Whisper/SRT, PyInstaller, desktop GUI, or GPU dependency.
+
+## Web runtime
+Proposed FastAPI + HTML/CSS/JS, SQLite, FFmpeg; isolated storage, atomic job claims, duplicate submission prevention, authenticated access, restart recovery, actual audio playback/download, revocable share links. Validate online service access, permitted usage and throttling before deploying. Proposed domain voice.scenebuilder.online; confirm routing and service identity before deployment.
+
+## Isolation
+Keep all new Edge TTS app source under edge_tts/. Existing main index, image-contract, GPU branches, deployment workflows, Salad container, and existing web control are unchanged. Edge TTS does not publish or switch a GPU image. No new Salad container or GPU control. Any VPS routing/service changes require separate deployment verification and must respect docs/SHARED_SALAD_ARCHITECTURE.md.
+
+This commit records the project folder and approved scope only; it does not implement or deploy the web application.
