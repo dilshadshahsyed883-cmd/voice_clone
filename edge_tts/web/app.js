@@ -23,7 +23,10 @@
   function updateEditor(){
     const count=Array.from($("script").value).length;
     $("count").textContent=count.toLocaleString()+" / 20,000";
-    $("generate").disabled=state.submitting||!state.catalogReady||!state.prefsReady||!voiceById(state.voice)||!$("script").value.trim()||count>20000;
+    const needsVoice=state.catalogReady&&state.prefsReady&&!voiceById(state.voice)&&!state.submitting;
+    $("generate").disabled=state.submitting||!state.catalogReady||!state.prefsReady||(!needsVoice&&(!$("script").value.trim()||count>20000));
+    $("generate").classList.toggle("needs-voice",needsVoice);
+    $("generate").setAttribute("aria-label",needsVoice?"Generate — select a voice first":"Generate");
     $("generate").textContent=state.submitting?"Submitting…":"✧ Generate";
   }
   function showVoice(){
@@ -101,7 +104,13 @@
   }
   function stopSample(){sample.pause();sample.removeAttribute("src");sample.load();previewing="";renderVoices();}
   async function copy(text){try{await navigator.clipboard.writeText(text);toast("Copied.");}catch(_){openAction("Copy",'<input id="copy-value" readonly value="'+esc(text)+'">',"Close",async()=>{});$("copy-value").select();}}
-  $("pick-voice").onclick=()=>{$("voice-dialog").showModal();if(!state.catalogReady)loadCatalog();else renderVoices();$("search").focus();};
+  function openVoicePicker(required=false){
+    $("voice-dialog-hint").textContent=required?"Please select a voice first.":"Search, filter, and choose a voice for this generation.";
+    if(!$("voice-dialog").open)$("voice-dialog").showModal();
+    if(!state.catalogReady)loadCatalog();else renderVoices();
+    $("search").focus();
+  }
+  $("pick-voice").onclick=()=>openVoicePicker();
   $("close-voices").onclick=()=>$("voice-dialog").close();
   $("voice-dialog").addEventListener("close",stopSample);
   $("search").oninput=renderVoices;
@@ -195,7 +204,7 @@
     $("action-title").textContent=title;$("action-body").innerHTML=body;$("action-confirm").textContent=label;$("action-confirm").disabled=false;actionHandler=handler;$("action-dialog").showModal();
   }
   $("action-cancel").onclick=()=>$("action-dialog").close();
-  $("action-form").onsubmit=async e=>{e.preventDefault();if(!actionHandler)return;$("action-confirm").disabled=true;try{await actionHandler();$("action-dialog").close();}catch(err){$("action-confirm").disabled=false;toast(errorMessage(err));}};
+  $("action-form").onsubmit=async e=>{e.preventDefault();if(!actionHandler||$("action-confirm").disabled)return;$("action-confirm").disabled=true;try{await actionHandler();$("action-dialog").close();}catch(err){$("action-confirm").disabled=false;toast(errorMessage(err));}};
   function closeMenus(except=null){document.querySelectorAll(".job-menu[open]").forEach(x=>{if(x!==except)x.open=false;});}
   // Native details elements stay open on outside clicks unless explicitly closed.
   // Capture before delegated controls can rebuild the history list.
@@ -234,7 +243,20 @@
           const restore=async()=>{const full=await api("/jobs/"+enc(j.id));if(typeof full.script!=="string")throw new Error("Original script unavailable");$("script").value=full.script;state.voice=full.voice_id||"";setControls(full);showVoice();persistPrefs();switchTab("settings");toast("Script, voice and controls restored.");};
           if($("script").value.trim())openAction("Restore narration?",'<p>This replaces the current editor text. It does not generate audio.</p>',"Restore",restore);else await restore();break;
         }
-        case "rename":openAction("Rename narration",'<input id="new-title" aria-label="Narration name" maxlength="75" required value="'+esc(j.title)+'">',"Save",async()=>{const title=$("new-title").value.trim();if(!title)throw new Error("Enter a name");await api("/jobs/"+enc(j.id),json("PATCH",{title}));await loadHistory(state.page,{force:true});});break;
+        case "rename":{
+          openAction("Rename narration",'<input id="new-title" aria-label="Narration name" maxlength="75" required placeholder="Enter a new name">',"Save",async()=>{
+            const input=$("new-title"),title=input.value.trim();
+            if(!title)throw new Error("Enter a name");
+            input.disabled=true;
+            try{await api("/jobs/"+enc(j.id),json("PATCH",{title}));await loadHistory(state.page,{force:true});}
+            finally{input.disabled=false;}
+          });
+          const input=$("new-title");
+          $("action-confirm").disabled=true;
+          input.oninput=()=>{$("action-confirm").disabled=input.disabled||!input.value.trim();};
+          input.focus();
+          break;
+        }
         case "delete":confirmDelete([j.id]);break;
         case "retry":await api("/jobs/"+enc(j.id)+"/retry",{method:"POST"});await loadHistory(state.page,{force:true});break;
         case "share":{
@@ -257,8 +279,10 @@
   $("script").oninput=updateEditor;
   $("clear").onclick=()=>{$("script").value="";updateEditor();$("script").focus();};
   $("generate").onclick=async()=>{
-    if(state.submitting||$("generate").disabled)return;
+    if(state.submitting||!state.catalogReady||!state.prefsReady||$("generate").disabled)return;
+    if(!voiceById(state.voice)){switchTab("settings");openVoicePicker(true);return;}
     const script=$("script").value, voice_id=state.voice;
+    if(!script.trim()||Array.from(script).length>20000)return;
     const controls={...state.controls};
     if(!pendingSubmission||pendingSubmission.script!==script||pendingSubmission.voice_id!==voice_id||Object.keys(controls).some(k=>pendingSubmission[k]!==controls[k]))pendingSubmission={script,voice_id,...controls,request_id:crypto.randomUUID()};
     state.submitting=true;updateEditor();
