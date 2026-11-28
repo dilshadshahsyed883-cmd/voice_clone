@@ -55,9 +55,23 @@ def safe_id(id):
     if not ID_RE.fullmatch(id): raise Missing("Narration not found")
     return id
 
-def name_for(title,id):
-    base=re.sub(r'[^\w .-]+','_',title,flags=re.UNICODE).strip(" ._")[:75] or "Narration"
-    return base+"-"+id[:8]+".mp3"
+def name_for(title):
+    base=re.sub(r'[^\w .-]+','_',title,flags=re.UNICODE).strip(" ._")[:75].rstrip(" .") or "Narration"
+    if base.lower().endswith(".mp3"):
+        base=base[:-4].rstrip(" .") or "Narration"
+    if re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])",base.split(".")[0],re.IGNORECASE):
+        base="_"+base
+    return base+".mp3"
+
+def unique_download_name(title, used):
+    name=name_for(title)
+    base=name[:-4]
+    n=1
+    while name.casefold() in used:
+        name=f"{base} ({n}).mp3"
+        n+=1
+    used.add(name.casefold())
+    return name
 
 def voice_sample(v):
     samples={"en":"Hello, welcome to Voice Scene. This is a sample of my voice.",
@@ -390,7 +404,8 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             with tempfile.NamedTemporaryFile(prefix="bulk-",suffix=".zip",dir=out,delete=False) as tmp:
                 path=Path(tmp.name)
             with zipfile.ZipFile(path,"w",compression=zipfile.ZIP_STORED) as z:
-                for j,p in entries: z.write(p,name_for(j["title"],j["id"]))
+                used=set()
+                for j,p in entries: z.write(p,unique_download_name(j["title"],used))
             return FileResponse(path,media_type="application/zip",filename="narrations.zip",background=BackgroundTask(cleanup_zip))
         except BaseException:
             cleanup_zip()
@@ -418,7 +433,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         j=store.get(safe_id(id),owner=request.state.owner);return FileResponse(media(j),media_type="audio/mpeg")
     @app.get("/api/jobs/{id}/download")
     async def download(id:str,request:Request):
-        j=store.get(safe_id(id),owner=request.state.owner);return FileResponse(media(j),media_type="audio/mpeg",filename=name_for(j["title"],id))
+        j=store.get(safe_id(id),owner=request.state.owner);return FileResponse(media(j),media_type="audio/mpeg",filename=name_for(j["title"]))
     @app.post("/api/jobs/{id}/share")
     async def share(id:str,request:Request):
         token=store.share(safe_id(id),secrets.token_urlsafe(32),owner=request.state.owner);return {"url":origin.rstrip("/")+"/s/"+token}
