@@ -42,6 +42,18 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.client.put("/api/preferences",json={},headers={"Origin":"https://wrong.example"}).status_code,403)
         self.assertEqual(self.client.put("/api/preferences",json={},headers={"Host":"edge.scenebuilder.online"}).status_code,403)
         self.assertEqual(self.client.post("/api/jobs",content="x"*262145,headers={"Content-Type":"application/json"}).status_code,413)
+    def test_voice_controls_collapsed_markup(self):
+        html=self.client.get("/").text
+        start=html.index('<details class="voice-controls-dropdown">')
+        end=html.index('</details>',start)
+        dropdown=html[start:end]
+        self.assertIn('<summary><span>Voice Controls</span>',dropdown)
+        for id in ("reset-controls","rate","pitch","volume","rate-value","pitch-value","volume-value"):
+            self.assertEqual(html.count('id="'+id+'"'),1)
+            self.assertIn('id="'+id+'"',dropdown)
+        css=self.client.get("/static/style.css").text
+        self.assertIn('.voice-controls-dropdown:not([open])>.voice-controls{display:none}',css)
+
     def test_support_link(self):
         html=self.client.get("/").text
         self.assertIn('class="support-card"',html)

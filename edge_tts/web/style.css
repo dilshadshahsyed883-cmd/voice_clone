@@ -18,3 +18,16 @@
 @media(max-width:1050px){.support-card{padding:8px 5px}.support-whatsapp{flex-wrap:wrap}}
 @media(max-width:760px){.navigation{display:none}.mobile-support{display:flex}}
 @media(prefers-contrast:more){.support-whatsapp,.mobile-support{background:#087e3e;border-color:#087e3e}}
+
+/* Native disclosure: default closed, controls remain mounted when collapsed. */
+.voice-controls-dropdown{margin-top:22px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.voice-controls-dropdown>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 14px;cursor:pointer;list-style:none;font-weight:600;border-radius:11px}
+.voice-controls-dropdown>summary::-webkit-details-marker{display:none}
+.voice-controls-dropdown>summary:hover{background:var(--hover)}
+.voice-controls-dropdown>summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.voice-controls-dropdown>summary svg{width:18px;height:18px;color:var(--muted);flex:none}
+.voice-controls-dropdown[open]>summary{border-bottom:1px solid var(--line);border-radius:11px 11px 0 0}
+.voice-controls-dropdown[open]>summary svg{transform:rotate(180deg)}
+.voice-controls-dropdown .voice-controls{margin-top:0;padding:12px 14px 5px}
+.voice-controls-dropdown:not([open])>.voice-controls{display:none}
+.voice-controls-dropdown .control-heading{justify-content:flex-end}
