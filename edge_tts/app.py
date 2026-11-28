@@ -32,7 +32,7 @@ class Request(BaseModel):
 def split_script(text, limit=2600):
     # Adapted from Rajudesktop edge_voice_studio/core.py; multilingual punctuation.
     chunks, buf = [], ""
-    for sentence in re.split(r"(?<=[.!?。！？؟।])\s*|\n+", text.strip()):
+    for sentence in re.split(r"(?<=[.!?。！？؟।])\s+|\n+", text.strip()):
         sentence = sentence.strip()
         if not sentence:
             continue
