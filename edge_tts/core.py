@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 
 MAX_CHUNK = 2600
+PRODUCTION_CHUNK = 1500
+PRODUCTION_STREAMS = 15
 SENTENCE_END = re.compile(r"(?<=[.!?。！？।؟])\s+|(?<=[。！？])")
 
 

@@ -4,7 +4,7 @@ import json, math, sqlite3, uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from .core import split_script
+from .core import split_script, PRODUCTION_CHUNK
 
 ACTIVE = ("queued", "processing")
 MAX_ACTIVE = 20
@@ -99,7 +99,7 @@ class Store:
             stamp=now()
             db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks)
                           VALUES(?,?,?,?,?,?,'queued',?,?,?)""",
-                       (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script))))
+                       (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK))))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone())
 
     def list(self,page,size):
@@ -112,6 +112,10 @@ class Store:
     def active_count(self):
         with self.tx() as db:
             return db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]
+
+    def active_scripts(self):
+        with self.tx() as db:
+            return [r[0] for r in db.execute("SELECT script FROM jobs WHERE deleted=0 AND status IN ('queued','processing')")]
 
     def claim(self):
         with self.tx() as db:

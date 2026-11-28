@@ -2,7 +2,9 @@ import tempfile, unittest, uuid, shutil
 from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
-from edge_tts.run import create_app
+from edge_tts.run import create_app, render_profile, job_reservation, JOB_RESERVE
+from edge_tts.core import split_script, PRODUCTION_CHUNK
+from edge_tts.engine import work_signature
 from edge_tts.store import Store
 
 class Catalog:
@@ -65,6 +67,18 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/jobs/"+id).status_code,204)
         self.assertFalse(audio.exists())
         self.assertEqual(self.client.get("/api/jobs/"+id).status_code,404)
+    def test_production_speed_profile_and_legacy_cache(self):
+        script="Alpha. "*2800
+        _,id=self.submit(script)
+        job=self.app.state.store.get(id)
+        self.assertEqual(job["total_chunks"],len(split_script(script,1500)))
+        self.assertEqual(render_profile(job,self.root/"cache"),(1500,15))
+        legacy=self.root/"cache"/(id+"-"+work_signature(script.strip(),job["voice_id"],0,0,0,2600))
+        legacy.mkdir(parents=True)
+        self.assertEqual(render_profile(job,self.root/"cache"),(2600,10))
+        self.assertGreaterEqual(job_reservation(script.strip()),JOB_RESERVE)
+        self.assertGreaterEqual(job_reservation(script.strip()),len(split_script(script,1500))*8*1024**2)
+
     def test_preferences_and_capacity(self):
         payload={"voice_id":"ur-PK-UzmaNeural","favorites":["ur-PK-UzmaNeural"],"filters":{"gender":"Female","language":"Urdu","country":"Pakistan"},"only_favorites":True}
         self.assertEqual(self.client.put("/api/preferences",json=payload).status_code,200)

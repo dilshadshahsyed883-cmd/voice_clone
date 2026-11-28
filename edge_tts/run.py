@@ -11,8 +11,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field, UUID4
 from .catalog import VoiceCatalog
-from .core import validate_script
-from .engine import render_job, generate_preview, verify_mp3, RenderStopped
+from .core import validate_script, split_script, MAX_CHUNK, PRODUCTION_CHUNK, PRODUCTION_STREAMS
+from .engine import render_job, generate_preview, verify_mp3, RenderStopped, work_signature
 from .store import Store, Missing, Conflict, Capacity
 
 LOG=logging.getLogger("edge_tts")
@@ -20,6 +20,7 @@ WEB=Path(__file__).parent/"web"
 MAX_BODY=256*1024
 DATA_LIMIT=2*1024**3
 JOB_RESERVE=128*1024**2
+CHUNK_BYTES=4*1024**2
 MIN_FREE=512*1024**2
 ZIP_LIMIT=64*1024**2
 ID_RE=re.compile(r"[a-f0-9]{32}")
@@ -71,6 +72,18 @@ def voice_sample(v):
        "bn":"নমস্কার। এটি আমার কণ্ঠের একটি নমুনা।"}
     return samples.get(v["locale"].split("-")[0],v["name"]+". 1, 2, 3, 4, 5.")
 
+def render_profile(job, cache):
+    # Preserve the original segmentation when retrying legacy cached jobs.
+    signature=work_signature(job["script"].strip(),job["voice_id"],0,0,0,MAX_CHUNK)
+    legacy=cache/(job["id"]+"-"+signature)
+    return (MAX_CHUNK,10) if legacy.is_dir() and not legacy.is_symlink() else (PRODUCTION_CHUNK,PRODUCTION_STREAMS)
+
+def job_reservation(script):
+    # Account for all chunks plus a second full copy during FFmpeg merge.
+    # The floor retains the existing budget for normal-length jobs.
+    count=max(len(split_script(script,PRODUCTION_CHUNK)),len(split_script(script,MAX_CHUNK)))
+    return max(JOB_RESERVE, 2*CHUNK_BYTES*count+8*1024**2)
+
 def create_app(data_root=None, public_origin=None, catalog=None, renderer=render_job, previewer=generate_preview, start_worker=True):
     root=Path(data_root or os.environ.get("EDGE_TTS_DATA_ROOT","/var/lib/edge-tts-web")).absolute()
     origin=public_origin or os.environ.get("EDGE_TTS_PUBLIC_ORIGIN","https://edge.scenebuilder.online")
@@ -98,8 +111,9 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     def storage_size():
         return sum(p.stat().st_size for p in root.rglob("*") if not p.is_symlink() and p.is_file())
 
-    def capacity(extra=0):
-        reserve=JOB_RESERVE*(store.active_count()+extra)
+    def capacity(extra_script=None, extra_bytes=0):
+        reserve=sum(job_reservation(script) for script in store.active_scripts())+extra_bytes
+        if extra_script is not None: reserve+=job_reservation(extra_script)
         if storage_size()+reserve>DATA_LIMIT or shutil.disk_usage(root).free<MIN_FREE+reserve:
             raise Capacity("Storage limit reached; delete old narrations")
 
@@ -120,7 +134,9 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             id=job["id"]
             try:
                 async with upstream:
+                    chunk_size,streams=render_profile(job,cache)
                     path=await renderer(job_id=id,script=job["script"],voice=job["voice_id"],
+                        chunk_size=chunk_size,parallel_chunks=streams,adaptive_throttle=True,
                         cache_dir=cache,output_dir=out,catalog=catalog,stopped=stop.is_set,
                         progress=lambda done,total:store.progress(id,done,total))
                     expected=out/(id+".mp3")
@@ -232,7 +248,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         rate(preview_events,12)
         if upstream.locked(): raise HTTPException(429,"Voice engine busy; try sample again shortly")
         async with upstream:
-            async with admission: capacity()
+            async with admission: capacity(extra_bytes=CHUNK_BYTES)
             cached=[p for p in previews.glob("*.mp3") if p.is_file() and not p.is_symlink()]
             if len(cached)>=128:
                 min(cached,key=lambda p:p.stat().st_mtime).unlink()
@@ -260,7 +276,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         async with admission:
             old=store.existing(request_id,script,body.voice_id)
             if old: return {"id":old["id"],"status":old["status"]}
-            capacity(1);job=store.submit(request_id,script,voice)
+            capacity(script);job=store.submit(request_id,script,voice)
         wake.set();return {"id":job["id"],"status":job["status"]}
 
     @app.get("/api/jobs")
@@ -295,8 +311,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         entries=[(j,media(j)) for j,_ in entries]
         size=sum(p.stat().st_size for _,p in entries)
         if size>ZIP_LIMIT: raise HTTPException(413,"ZIP limit is 64 MiB")
-        if storage_size()+size+1024**2>DATA_LIMIT or shutil.disk_usage(root).free<MIN_FREE+size+1024**2:
-            raise Capacity("Insufficient storage for ZIP")
+        async with admission: capacity(extra_bytes=size+1024**2)
         zip_busy=True
         path=None
         def cleanup_zip():
@@ -328,7 +343,9 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     @app.post("/api/jobs/{id}/retry",status_code=202)
     async def retry(id:str):
         safe_id(id)
-        async with admission: capacity(1);store.retry(id)
+        async with admission:
+            job=store.get(id)
+            capacity(job["script"]);store.retry(id)
         wake.set();return {"id":id,"status":"queued"}
     @app.get("/api/jobs/{id}/audio")
     async def audio(id:str):
