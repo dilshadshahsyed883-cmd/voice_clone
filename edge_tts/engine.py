@@ -71,6 +71,7 @@ async def synthesize_chunk(text: str, voice: str, rate: int, pitch: int,
     import edge_tts
     part = target.with_suffix(".partial.mp3")
     boundaries: list[dict] = []
+    written = 0
     communicate = edge_tts.Communicate(
         text, voice=voice, rate=f"{rate:+d}%", pitch=f"{pitch:+d}Hz",
         volume=f"{volume:+d}%")
@@ -80,6 +81,9 @@ async def synthesize_chunk(text: str, voice: str, rate: int, pitch: int,
                 if stopped():
                     raise RenderStopped("Narration paused")
                 if event.get("type") == "audio":
+                    written += len(event["data"])
+                    if written > 4 * 1024**2:
+                        raise RuntimeError("Audio chunk size limit exceeded")
                     f.write(event["data"])
                 elif event.get("type") == "WordBoundary":
                     boundaries.append({

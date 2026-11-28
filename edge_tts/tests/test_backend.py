@@ -1,0 +1,77 @@
+import tempfile, unittest, uuid, shutil
+from unittest.mock import patch
+from pathlib import Path
+from fastapi.testclient import TestClient
+from edge_tts.run import create_app
+from edge_tts.store import Store
+
+class Catalog:
+    async def list(self):
+        return [{"id":"ur-PK-UzmaNeural","name":"Uzma","locale":"ur-PK","language":"Urdu","country":"Pakistan","gender":"Female"}]
+    async def require(self,id):
+        for v in await self.list():
+            if v["id"]==id: return v
+        raise ValueError("unknown")
+
+class BackendTests(unittest.TestCase):
+    def setUp(self):
+        self.disk=patch('edge_tts.run.shutil.disk_usage',return_value=shutil._ntuple_diskusage(20*1024**3,0,20*1024**3))
+        self.disk.start();self.addCleanup(self.disk.stop)
+        self.temp=tempfile.TemporaryDirectory()
+        self.root=Path(self.temp.name)
+        self.app=create_app(self.root,catalog=Catalog(),start_worker=False)
+        self.client=TestClient(self.app)
+        self.client.__enter__()
+    def tearDown(self):
+        self.client.__exit__(None,None,None);self.temp.cleanup()
+    def submit(self,script="Hello"):
+        body={"script":script,"voice_id":"ur-PK-UzmaNeural","request_id":str(uuid.uuid4())}
+        r=self.client.post("/api/jobs",json=body);self.assertEqual(r.status_code,202,r.text)
+        return body,r.json()["id"]
+    def test_routes_and_origin(self):
+        self.assertEqual(self.client.get("/healthz").json(),{"ok":True,"service":"edge-tts-web"})
+        self.assertEqual(self.client.get("/").status_code,200)
+        self.assertEqual(self.client.get("/static/app.js").status_code,200)
+        self.assertEqual(self.client.get("/api/voices").json()["voices"][0]["language"],"Urdu")
+        self.assertEqual(self.client.put("/api/preferences",json={},headers={"Origin":"https://wrong.example"}).status_code,403)
+        self.assertEqual(self.client.put("/api/preferences",json={},headers={"Host":"edge.scenebuilder.online"}).status_code,403)
+        self.assertEqual(self.client.post("/api/jobs",content="x"*262145,headers={"Content-Type":"application/json"}).status_code,413)
+    def test_queue_and_idempotency(self):
+        body,id=self.submit()
+        self.assertEqual(self.client.post("/api/jobs",json=body).json()["id"],id)
+        self.assertEqual(self.client.post("/api/jobs",json={**body,"script":"Other"}).status_code,409)
+        self.assertEqual(self.client.delete("/api/jobs/"+id).status_code,409)
+        self.assertNotIn("script",self.client.get("/api/jobs").json()["items"][0])
+        self.assertEqual(self.client.get("/api/jobs/"+id).json()["script"],"Hello")
+        store=self.app.state.store
+        self.assertEqual(store.claim()["id"],id)
+        store.fail(id,"test")
+        self.assertEqual(self.client.post("/api/jobs/"+id+"/retry").status_code,202)
+        store.claim();store.recover()
+        self.assertEqual(store.get(id)["status"],"queued")
+    def test_completed_download_share_delete(self):
+        _,id=self.submit()
+        store=self.app.state.store;store.claim();store.finish(id,1)
+        audio=self.root/"audio"/(id+".mp3");audio.write_bytes(b"0123456789")
+        self.assertEqual(self.client.get("/api/jobs/"+id+"/audio",headers={"Range":"bytes=0-2"}).status_code,206)
+        self.assertEqual(self.client.patch("/api/jobs/"+id,json={"title":"New"}).status_code,204)
+        self.assertIn("New",self.client.get("/api/jobs/"+id+"/download").headers["content-disposition"])
+        url=self.client.post("/api/jobs/"+id+"/share").json()["url"]
+        path="/s/"+url.rsplit("/",1)[-1]
+        self.assertEqual(self.client.get(path).status_code,200)
+        self.assertEqual(self.client.delete("/api/jobs/"+id+"/share").status_code,204)
+        self.assertEqual(self.client.get(path).status_code,404)
+        self.assertEqual(self.client.post("/api/jobs/bulk-download",json={"ids":[id]}).status_code,200)
+        self.assertEqual(self.client.delete("/api/jobs/"+id).status_code,204)
+        self.assertFalse(audio.exists())
+        self.assertEqual(self.client.get("/api/jobs/"+id).status_code,404)
+    def test_preferences_and_capacity(self):
+        payload={"voice_id":"ur-PK-UzmaNeural","favorites":["ur-PK-UzmaNeural"],"filters":{"gender":"Female","language":"Urdu","country":"Pakistan"},"only_favorites":True}
+        self.assertEqual(self.client.put("/api/preferences",json=payload).status_code,200)
+        self.assertEqual(Store(self.root).preferences(),payload)
+        # Use database capacity independently of host free space.
+        from unittest.mock import patch
+        with patch("edge_tts.store.MAX_ACTIVE",1):
+            self.submit()
+            r=self.client.post("/api/jobs",json={"script":"Other","voice_id":"ur-PK-UzmaNeural","request_id":str(uuid.uuid4())})
+            self.assertEqual(r.status_code,429)
