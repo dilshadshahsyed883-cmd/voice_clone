@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Voice.Scene — Edge TTS</title>
+<link rel="stylesheet" href="/static/style.css">
+<script defer src="/static/app.js"></script>
+</head>
+<body>
+<header class="top"><a class="brand" href="/" aria-label="Voice.Scene home"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 10v8M8 5v18M13 2v24M18 7v14M23 11v6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>Voice.Scene</a><span class="top-spacer"></span><span class="connection" id="connection" role="status">Connecting…</span><button class="icon-btn" id="theme" aria-label="Toggle color theme" title="Toggle color theme">☾</button></header>
+<div class="workspace">
+<nav class="navigation" aria-label="Workspace"><div class="nav-label">Create</div><button id="edge-nav" class="nav-active" aria-current="page">≋ &nbsp; Edge TTS</button></nav>
+<main class="editor"><header class="editor-head">Edge TTS</header><label class="sr-only" for="script">Narration script</label><textarea id="script" placeholder="Enter or paste your narration script here…" maxlength="20000" spellcheck="false"></textarea><footer class="editor-foot"><span id="count" class="muted" aria-live="polite">0 / 20,000</span><span class="top-spacer"></span><button id="clear">Clear</button><button id="generate" class="primary" disabled>✧ Generate</button></footer></main>
+<aside class="side" aria-label="Generation settings and history">
+<div class="tabs" role="tablist"><button id="settings-tab" role="tab" aria-selected="true" aria-controls="settings-panel">Settings</button><button id="history-tab" role="tab" aria-selected="false" aria-controls="history-panel">History</button></div>
+<section id="settings-panel" role="tabpanel" aria-labelledby="settings-tab" class="settings">
+<h2>Voice</h2><button id="pick-voice" class="voice-select"><span><strong id="voice-name">Select voice</strong><small id="voice-info">Choose from all available voices</small></span><span aria-hidden="true">›</span></button>
+<p id="settings-error" class="inline-error" hidden></p>
+</section>
+<section id="history-panel" role="tabpanel" aria-labelledby="history-tab" class="history-panel" hidden>
+<div class="history-scroll"><div class="bulk-bar"><label><input id="select-page" type="checkbox"> <span id="selection-label">Select</span></label><span class="top-spacer"></span><button id="bulk-download" hidden>ZIP</button><button id="bulk-delete" class="danger" hidden>Delete</button></div><div id="history-list" aria-live="off"></div></div>
+<footer class="pagination"><span class="muted" id="page-label">Page 1 of 1</span><span class="top-spacer"></span><button data-page="first" title="First page" aria-label="First page">«</button><button data-page="prev" title="Previous page" aria-label="Previous page">‹</button><button data-page="next" title="Next page" aria-label="Next page">›</button><button data-page="last" title="Last page" aria-label="Last page">»</button></footer>
+</section></aside></div>
+<dialog id="voice-dialog" class="voice-dialog"><div class="dialog-title"><div><h2>Select voice</h2><p class="muted">Search, filter, and choose a voice for this generation.</p></div><button class="icon-btn" id="close-voices" aria-label="Close voice selection">×</button></div>
+<div class="voice-tools"><input id="search" type="search" placeholder="Search voices…" aria-label="Search voices"><button id="toggle-filters" aria-expanded="false">☷ Filters</button><button id="only-favorites" aria-pressed="false" title="Show favorites" aria-label="Show favorites">☆</button><button id="reset-filters" title="Reset filters" aria-label="Reset filters">↶</button></div>
+<div id="filters" class="filters" hidden><label>Gender<select id="gender"><option value="">All</option></select></label><label>Language<select id="language"><option value="">All</option></select></label><label>Country<select id="country"><option value="">All</option></select></label></div>
+<div id="voice-count" class="voice-count muted" role="status">Loading voices…</div><div id="voice-list" class="voice-list"></div></dialog>
+<dialog id="action-dialog" class="action-dialog"><form id="action-form"><h2 id="action-title"></h2><div id="action-body"></div><footer><button type="button" id="action-cancel">Cancel</button><button type="submit" id="action-confirm" class="primary">Confirm</button></footer></form></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+</body></html>
