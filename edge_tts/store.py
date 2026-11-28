@@ -9,7 +9,7 @@ from .core import split_script, PRODUCTION_CHUNK
 ACTIVE = ("queued", "processing")
 MAX_ACTIVE = 20
 MAX_HISTORY = 200
-DEFAULT_PREFS = {"voice_id":"", "favorites":[], "filters":{"gender":"","language":"","country":""}, "only_favorites":False}
+DEFAULT_PREFS = {"voice_id":"", "favorites":[], "filters":{"gender":"","language":"","country":""}, "only_favorites":False,"rate":0,"pitch":0,"volume":0}
 
 class Conflict(Exception): pass
 class Missing(Exception): pass
@@ -37,6 +37,11 @@ class Store:
                 duration_seconds REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
                 share_token TEXT UNIQUE, deleted INTEGER NOT NULL DEFAULT 0,
                 deleted_at TEXT)""")
+            # Additive migration keeps existing rows and the v1 database readable.
+            columns={r[1] for r in db.execute("PRAGMA table_info(jobs)")}
+            for name in ("rate","pitch","volume"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
             db.execute("CREATE INDEX IF NOT EXISTS job_queue ON jobs(deleted,status,created_at)")
             db.execute("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
             db.execute("PRAGMA user_version=1")
@@ -75,19 +80,19 @@ class Store:
             if row is None: raise Missing("Narration not found")
             return dict(row)
 
-    def existing(self, request_id, script, voice_id):
+    def existing(self, request_id, script, voice_id, rate=0, pitch=0, volume=0):
         with self.tx() as db:
             row=db.execute("SELECT * FROM jobs WHERE request_id=?",(request_id,)).fetchone()
             if row is None: return None
-            if row["script"]!=script or row["voice_id"]!=voice_id or row["deleted"]:
+            if row["script"]!=script or row["voice_id"]!=voice_id or (row["rate"],row["pitch"],row["volume"])!=(rate,pitch,volume) or row["deleted"]:
                 raise Conflict("Request ID already used")
             return dict(row)
 
-    def submit(self, request_id, script, voice):
+    def submit(self, request_id, script, voice, rate=0, pitch=0, volume=0):
         with self.tx() as db:
             old=db.execute("SELECT * FROM jobs WHERE request_id=?",(request_id,)).fetchone()
             if old:
-                if old["script"]!=script or old["voice_id"]!=voice["id"] or old["deleted"]:
+                if old["script"]!=script or old["voice_id"]!=voice["id"] or (old["rate"],old["pitch"],old["volume"])!=(rate,pitch,volume) or old["deleted"]:
                     raise Conflict("Request ID already used")
                 return dict(old)
             if db.execute("SELECT count(*) FROM jobs WHERE deleted=0").fetchone()[0]>=MAX_HISTORY:
@@ -97,9 +102,9 @@ class Store:
             id=uuid.uuid4().hex
             title=" ".join(script.split())[:75] or "Narration"
             stamp=now()
-            db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks)
-                          VALUES(?,?,?,?,?,?,'queued',?,?,?)""",
-                       (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK))))
+            db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks,rate,pitch,volume)
+                          VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?)""",
+                       (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK)),rate,pitch,volume))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone())
 
     def list(self,page,size):
@@ -187,7 +192,7 @@ class Store:
     def preferences(self):
         with self.tx() as db:
             row=db.execute("SELECT payload FROM preferences WHERE id=1").fetchone()
-            return json.loads(row[0]) if row else json.loads(json.dumps(DEFAULT_PREFS))
+            return {**json.loads(json.dumps(DEFAULT_PREFS)), **(json.loads(row[0]) if row else {})}
 
     def save_preferences(self,data):
         with self.tx() as db:

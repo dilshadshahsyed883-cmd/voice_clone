@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
-  const state = {voices: [], catalogReady: false, voice: "", favorites: new Set(), filters: {gender:"",language:"",country:""}, onlyFavorites:false, jobs:[], selected:new Set(), page:1, pages:1, tab:"settings", submitting:false, historyBusy:false, historySeq:0, prefsReady:false};
+  const state = {voices: [], catalogReady: false, voice: "", controls:{rate:0,pitch:0,volume:0}, favorites: new Set(), filters: {gender:"",language:"",country:""}, onlyFavorites:false, jobs:[], selected:new Set(), page:1, pages:1, tab:"settings", submitting:false, historyBusy:false, historySeq:0, prefsReady:false};
   const PAGE_SIZE = 20;
   const enc = encodeURIComponent;
   const audio = new Audio(), sample = new Audio();
@@ -32,7 +32,28 @@
     $("voice-info").textContent=v?[v.language,v.country,v.gender].filter(Boolean).join(" · "):"Choose from all available voices";
     updateEditor();
   }
-  function prefSnapshot(){return {voice_id:state.voice,favorites:[...state.favorites],filters:{...state.filters},only_favorites:state.onlyFavorites};}
+  function setControls(source){
+    for(const key of ["rate","pitch","volume"]){
+      const n=source?.[key], limit=key==="pitch"?100:50;
+      state.controls[key]=Number.isInteger(n)&&Math.abs(n)<=limit?n:0;
+      $(key).value=String(state.controls[key]);
+    }
+    showControls();
+  }
+  function showControls(){
+    const {rate,pitch,volume}=state.controls;
+    $("rate-value").textContent=(1+rate/100).toFixed(2)+"x";
+    $("pitch-value").textContent=(pitch>0?"+":"")+pitch+" Hz";
+    $("volume-value").textContent=(100+volume)+"%";
+    for(const key of ["rate","pitch","volume"])$(key).disabled=!state.prefsReady;
+    $("reset-controls").disabled=!state.prefsReady;
+  }
+  for(const key of ["rate","pitch","volume"]){
+    $(key).oninput=()=>{state.controls[key]=Number($(key).value);showControls();};
+    $(key).onchange=()=>persistPrefs();
+  }
+  $("reset-controls").onclick=()=>{setControls({});persistPrefs();};
+  function prefSnapshot(){return {...state.controls,voice_id:state.voice,favorites:[...state.favorites],filters:{...state.filters},only_favorites:state.onlyFavorites};}
   function persistPrefs(){
     if(!state.prefsReady)return;
     clearTimeout(saveTimer);
@@ -44,9 +65,9 @@
       state.voice=typeof p.voice_id==="string"?p.voice_id:"";
       state.favorites=new Set(Array.isArray(p.favorites)?p.favorites:[]);
       for(const key of Object.keys(state.filters))state.filters[key]=typeof p.filters?.[key]==="string"?p.filters[key]:"";
-      state.onlyFavorites=Boolean(p.only_favorites);state.prefsReady=true;
+      state.onlyFavorites=Boolean(p.only_favorites);state.prefsReady=true;setControls(p);
       $("settings-error").hidden=true;connection("Connected");showVoice();renderFilterOptions();renderVoices();
-    }catch(e){state.prefsReady=false;connection("Backend unavailable");$("settings-error").textContent="Backend unavailable. Reload the page to retry: "+errorMessage(e);$("settings-error").hidden=false;updateEditor();}
+    }catch(e){state.prefsReady=false;showControls();connection("Backend unavailable");$("settings-error").textContent="Backend unavailable. Reload the page to retry: "+errorMessage(e);$("settings-error").hidden=false;updateEditor();}
   }
   async function loadCatalog(){
     $("voice-count").textContent="Loading voices…";
@@ -99,7 +120,7 @@
       case "sample":
         if(previewing===v.id){stopSample();break;}
         audio.pause();stopSample();previewing=v.id;renderVoices();
-        sample.src="/api/voices/"+enc(v.id)+"/preview";
+        sample.src="/api/voices/"+enc(v.id)+"/preview?"+new URLSearchParams(state.controls);
         try{await sample.play();}catch(e){if(previewing===v.id){stopSample();toast("Voice sample unavailable: "+errorMessage(e));}}
         break;
     }
@@ -196,7 +217,7 @@
         case "play":await playJob(j);break;
         case "download":downloadJob(j.id);break;
         case "restore":{
-          const restore=async()=>{const full=await api("/jobs/"+enc(j.id));if(typeof full.script!=="string")throw new Error("Original script unavailable");$("script").value=full.script;state.voice=full.voice_id||"";showVoice();persistPrefs();switchTab("settings");toast("Script and voice restored.");};
+          const restore=async()=>{const full=await api("/jobs/"+enc(j.id));if(typeof full.script!=="string")throw new Error("Original script unavailable");$("script").value=full.script;state.voice=full.voice_id||"";setControls(full);showVoice();persistPrefs();switchTab("settings");toast("Script, voice and controls restored.");};
           if($("script").value.trim())openAction("Restore narration?",'<p>This replaces the current editor text. It does not generate audio.</p>',"Restore",restore);else await restore();break;
         }
         case "rename":openAction("Rename narration",'<input id="new-title" aria-label="Narration name" maxlength="75" required value="'+esc(j.title)+'">',"Save",async()=>{const title=$("new-title").value.trim();if(!title)throw new Error("Enter a name");await api("/jobs/"+enc(j.id),json("PATCH",{title}));await loadHistory(state.page,{force:true});});break;
@@ -224,12 +245,13 @@
   $("generate").onclick=async()=>{
     if(state.submitting||$("generate").disabled)return;
     const script=$("script").value, voice_id=state.voice;
-    if(!pendingSubmission||pendingSubmission.script!==script||pendingSubmission.voice_id!==voice_id)pendingSubmission={script,voice_id,request_id:crypto.randomUUID()};
+    const controls={...state.controls};
+    if(!pendingSubmission||pendingSubmission.script!==script||pendingSubmission.voice_id!==voice_id||Object.keys(controls).some(k=>pendingSubmission[k]!==controls[k]))pendingSubmission={script,voice_id,...controls,request_id:crypto.randomUUID()};
     state.submitting=true;updateEditor();
     try{await api("/jobs",json("POST",pendingSubmission));pendingSubmission=null;if($("script").value===script)$("script").value="";state.page=1;state.selected.clear();switchTab("history");toast("Narration queued.");}catch(e){toast("Submission not confirmed: "+errorMessage(e));}finally{state.submitting=false;updateEditor();}
   };
   function applyTheme(theme){document.documentElement.dataset.theme=theme;$("theme").textContent=theme==="dark"?"☀":"☾";}
   try{applyTheme(localStorage.getItem("edge-theme")||"light");}catch(_){applyTheme("light");}
   $("theme").onclick=()=>{const next=document.documentElement.dataset.theme==="dark"?"light":"dark";applyTheme(next);try{localStorage.setItem("edge-theme",next);}catch(_){}};
-  updateEditor();Promise.allSettled([loadPrefs(),loadCatalog()]);
+  showControls();updateEditor();Promise.allSettled([loadPrefs(),loadCatalog()]);
 })();

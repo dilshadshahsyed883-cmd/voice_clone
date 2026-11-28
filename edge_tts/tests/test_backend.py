@@ -1,4 +1,4 @@
-import tempfile, unittest, uuid, shutil
+import tempfile, unittest, uuid, shutil, sqlite3, time
 from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
@@ -67,6 +67,39 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/jobs/"+id).status_code,204)
         self.assertFalse(audio.exists())
         self.assertEqual(self.client.get("/api/jobs/"+id).status_code,404)
+    def test_native_controls_snapshot_retry_preferences(self):
+        settings={"rate":20,"pitch":-15,"volume":10}
+        body={"script":"Native controls","voice_id":"ur-PK-UzmaNeural","request_id":str(uuid.uuid4()),**settings}
+        r=self.client.post("/api/jobs",json=body)
+        self.assertEqual(r.status_code,202,r.text)
+        jid=r.json()["id"]
+        self.assertEqual(self.client.post("/api/jobs",json=body).json()["id"],jid)
+        self.assertEqual(self.client.post("/api/jobs",json={**body,"rate":0}).status_code,409)
+        for key,value in (("rate",51),("pitch",-101),("volume",51),("rate",1.5)):
+            self.assertEqual(self.client.post("/api/jobs",json={**body,key:value}).status_code,422)
+        self.assertEqual(self.client.put("/api/preferences",json=settings).status_code,200)
+        self.assertEqual({k:Store(self.root).preferences()[k] for k in settings},settings)
+        store=self.app.state.store;store.claim();store.fail(jid,"retry")
+        self.assertEqual(self.client.post("/api/jobs/"+jid+"/retry").status_code,202)
+        job=store.claim()
+        self.assertEqual({k:job[k] for k in settings},settings)
+        detail=self.client.get("/api/jobs/"+jid).json()
+        self.assertEqual({k:detail[k] for k in settings},settings)
+        self.assertEqual(self.client.get("/api/voices/ur-PK-UzmaNeural/preview?pitch=101").status_code,422)
+
+    def test_additive_migration_preserves_legacy_jobs(self):
+        _,jid=self.submit()
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            with sqlite3.connect(self.app.state.store.path) as src, sqlite3.connect(root/"jobs.sqlite3") as dst:
+                src.backup(dst)
+                for column in ("rate","pitch","volume"):
+                    dst.execute("ALTER TABLE jobs DROP COLUMN "+column)
+                dst.commit()
+            migrated=Store(root).get(jid)
+            self.assertEqual(migrated["script"],"Hello")
+            self.assertEqual([migrated[k] for k in ("rate","pitch","volume")],[0,0,0])
+
     def test_storage_budget(self):
         self.assertEqual(DATA_LIMIT, 8*1024**3)
         self.assertEqual(MIN_FREE, 512*1024**2)
@@ -86,7 +119,7 @@ class BackendTests(unittest.TestCase):
     def test_preferences_and_capacity(self):
         payload={"voice_id":"ur-PK-UzmaNeural","favorites":["ur-PK-UzmaNeural"],"filters":{"gender":"Female","language":"Urdu","country":"Pakistan"},"only_favorites":True}
         self.assertEqual(self.client.put("/api/preferences",json=payload).status_code,200)
-        self.assertEqual(Store(self.root).preferences(),payload)
+        self.assertEqual(Store(self.root).preferences(),{**payload,"rate":0,"pitch":0,"volume":0})
         # Use database capacity independently of host free space.
         from unittest.mock import patch
         with patch("edge_tts.store.MAX_ACTIVE",1):

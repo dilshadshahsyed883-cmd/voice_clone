@@ -28,7 +28,11 @@ VOICE_RE=re.compile(r"[A-Za-z0-9-]{1,100}")
 
 class Strict(BaseModel):
     model_config=ConfigDict(extra="forbid")
-class JobIn(Strict):
+class VoiceControls(Strict):
+    rate:int=Field(default=0,ge=-50,le=50,strict=True)
+    pitch:int=Field(default=0,ge=-100,le=100,strict=True)
+    volume:int=Field(default=0,ge=-50,le=50,strict=True)
+class JobIn(VoiceControls):
     script:str=Field(min_length=1,max_length=20000)
     voice_id:str=Field(min_length=1,max_length=100)
     request_id:UUID4
@@ -38,7 +42,7 @@ class Filters(Strict):
     gender:str=Field(default="",max_length=100)
     language:str=Field(default="",max_length=100)
     country:str=Field(default="",max_length=100)
-class Prefs(Strict):
+class Prefs(VoiceControls):
     voice_id:str=Field(default="",max_length=100)
     favorites:list[Annotated[str,Field(max_length=100)]]=Field(default_factory=list,max_length=1000)
     filters:Filters=Field(default_factory=Filters)
@@ -74,7 +78,7 @@ def voice_sample(v):
 
 def render_profile(job, cache):
     # Preserve the original segmentation when retrying legacy cached jobs.
-    signature=work_signature(job["script"].strip(),job["voice_id"],0,0,0,MAX_CHUNK)
+    signature=work_signature(job["script"].strip(),job["voice_id"],job.get("rate",0),job.get("pitch",0),job.get("volume",0),MAX_CHUNK)
     legacy=cache/(job["id"]+"-"+signature)
     return (MAX_CHUNK,10) if legacy.is_dir() and not legacy.is_symlink() else (PRODUCTION_CHUNK,PRODUCTION_STREAMS)
 
@@ -137,6 +141,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
                     chunk_size,streams=render_profile(job,cache)
                     path=await renderer(job_id=id,script=job["script"],voice=job["voice_id"],
                         chunk_size=chunk_size,parallel_chunks=streams,adaptive_throttle=True,
+                        rate=job["rate"],pitch=job["pitch"],volume=job["volume"],
                         cache_dir=cache,output_dir=out,catalog=catalog,stopped=stop.is_set,
                         progress=lambda done,total:store.progress(id,done,total))
                     expected=out/(id+".mp3")
@@ -237,9 +242,10 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         except Exception: raise HTTPException(503,"Edge voice catalog unavailable")
 
     @app.get("/api/voices/{id}/preview")
-    async def preview(id:str):
+    async def preview(id:str,rate:int=Query(0,ge=-50,le=50),pitch:int=Query(0,ge=-100,le=100),volume:int=Query(0,ge=-50,le=50)):
         v=await require_voice(id)
-        key=hashlib.sha256(id.encode()).hexdigest()
+        identity=id if (rate,pitch,volume)==(0,0,0) else f"{id}:{rate}:{pitch}:{volume}"
+        key=hashlib.sha256(identity.encode()).hexdigest()
         target=previews/(key+".mp3")
         if target.is_symlink(): raise HTTPException(500,"Unsafe preview path")
         if target.is_file():
@@ -252,7 +258,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             cached=[p for p in previews.glob("*.mp3") if p.is_file() and not p.is_symlink()]
             if len(cached)>=128:
                 min(cached,key=lambda p:p.stat().st_mtime).unlink()
-            try: await previewer(text=voice_sample(v),voice=id,target=target,catalog=catalog)
+            try: await previewer(text=voice_sample(v),voice=id,target=target,catalog=catalog,rate=rate,pitch=pitch,volume=volume)
             except Exception: raise HTTPException(503,"Voice sample unavailable")
         return FileResponse(target,media_type="audio/mpeg")
 
@@ -270,13 +276,13 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         try: script=validate_script(body.script)
         except ValueError as e: raise HTTPException(422,str(e))
         request_id=str(body.request_id)
-        old=store.existing(request_id,script,body.voice_id)
+        old=store.existing(request_id,script,body.voice_id,body.rate,body.pitch,body.volume)
         if old: return {"id":old["id"],"status":old["status"]}
         voice=await require_voice(body.voice_id)
         async with admission:
-            old=store.existing(request_id,script,body.voice_id)
+            old=store.existing(request_id,script,body.voice_id,body.rate,body.pitch,body.volume)
             if old: return {"id":old["id"],"status":old["status"]}
-            capacity(script);job=store.submit(request_id,script,voice)
+            capacity(script);job=store.submit(request_id,script,voice,body.rate,body.pitch,body.volume)
         wake.set();return {"id":job["id"],"status":job["status"]}
 
     @app.get("/api/jobs")

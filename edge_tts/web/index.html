@@ -17,6 +17,15 @@
 <div class="tabs" role="tablist"><button id="settings-tab" role="tab" aria-selected="true" aria-controls="settings-panel">Settings</button><button id="history-tab" role="tab" aria-selected="false" aria-controls="history-panel">History</button></div>
 <section id="settings-panel" role="tabpanel" aria-labelledby="settings-tab" class="settings">
 <h2>Voice</h2><button id="pick-voice" class="voice-select"><span><strong id="voice-name">Select voice</strong><small id="voice-info">Choose from all available voices</small></span><span aria-hidden="true">›</span></button>
+<div class="voice-controls">
+<div class="control-heading"><h2>Voice controls</h2><button id="reset-controls" type="button">Reset</button></div>
+<label for="rate" class="control-label">Speed <output id="rate-value" for="rate">1.00x</output></label>
+<input id="rate" type="range" min="-50" max="50" step="1" value="0">
+<label for="pitch" class="control-label">Pitch <output id="pitch-value" for="pitch">0 Hz</output></label>
+<input id="pitch" type="range" min="-100" max="100" step="1" value="0">
+<label for="volume" class="control-label">Volume <output id="volume-value" for="volume">100%</output></label>
+<input id="volume" type="range" min="-50" max="50" step="1" value="0">
+</div>
 <p id="settings-error" class="inline-error" hidden></p>
 </section>
 <section id="history-panel" role="tabpanel" aria-labelledby="history-tab" class="history-panel" hidden>
