@@ -105,12 +105,15 @@ def summary(db,owner,now=None):
         WHERE account_id=? AND cycle_start=? GROUP BY status""",(owner,start))}
     used=sums.get("consumed",0)
     reserved=sums.get("reserved",0)
+    from .rewards import bonus
+    extra=bonus(db,owner,start,plan)
     limit=PLANS[plan]["quota"]
+    if limit is not None: limit+=extra
     at=timestamp() if now is None else now
     next_paid=db.execute("""SELECT plan,period_start,period_end FROM manual_payments
         WHERE account_id=? AND status='confirmed' AND period_start>? AND access_end>period_start
         ORDER BY period_start LIMIT 1""",(owner,at)).fetchone()
-    return {"plan":plan,"monthly_price_pkr":PLANS[plan]["price_pkr"],"character_quota":limit,
+    return {"plan":plan,"monthly_price_pkr":PLANS[plan]["price_pkr"],"character_quota":limit,"referral_bonus_characters":extra,
             "billing_method":"manual_whatsapp","auto_renewal":False,"scheduled_plan":dict(next_paid) if next_paid else None,
             "characters_used":used,"characters_reserved":reserved,
             "characters_remaining":None if limit is None else max(0,limit-used-reserved),
@@ -135,8 +138,10 @@ def reserve(db,owner,job_id,request_id,characters,voice_id,basic_voices,*,retry=
     # A cycle key can persist through a plan change at the same instant; the
     # active entitlement is authoritative, and consumed usage is never erased.
     db.execute("UPDATE billing_cycles SET end_at=?,plan=? WHERE account_id=? AND start_at=?",(end,plan,owner,start))
+    from .rewards import bonus
     limit=PLANS[plan]["quota"]
     if limit is not None:
+        limit+=bonus(db,owner,start,plan)
         used=db.execute("""SELECT COALESCE(SUM(characters),0) FROM character_attempts
             WHERE account_id=? AND cycle_start=? AND status IN ('reserved','consumed')""",(owner,start)).fetchone()[0]
         if used+characters>limit:

@@ -1,8 +1,11 @@
 """Account HTTP routes, mounted only in registered mode."""
 from fastapi import Request, HTTPException, Query
 from typing import Literal
+from uuid import UUID
+from urllib.parse import urlencode
+from . import rewards
 from . import manual_payments as payments
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 from .accounts import COOKIE, Invalid, Denied, Throttled
 from .sessions import COOKIE_NAME
@@ -16,6 +19,8 @@ class Email(Strict):
 class Register(Email):
     name:str=Field(min_length=1,max_length=100)
     password:str=Field(min_length=12,max_length=128)
+    attribution_kind:Literal["referral","affiliate"]|None=None
+    attribution_code:str|None=Field(default=None,max_length=64)
 
 class Login(Email):
     password:str=Field(min_length=1,max_length=128)
@@ -39,6 +44,29 @@ class ManualPayment(Strict):
 class Reversal(Strict):
     kind:Literal["refunded","chargeback"]
     reference:str=Field(min_length=3,max_length=120)
+
+class AffiliateApply(Strict):
+    channel:str=Field(min_length=1,max_length=100)
+    profile_url:str=Field(min_length=1,max_length=500)
+    contact:str=Field(min_length=1,max_length=200)
+
+class AffiliateReview(Strict):
+    status:Literal["approved","rejected","suspended"]
+
+class ReferralBlock(Strict):
+    blocked:bool=Field(strict=True)
+
+class CommissionReview(Strict):
+    decision:Literal["approved","rejected"]
+
+class WithdrawalRequest(Strict):
+    amount_minor:int=Field(strict=True,ge=50000,le=100000000)
+    method:Literal["bank","jazzcash","easypaisa"]
+    request_id:UUID
+
+class WithdrawalReview(Strict):
+    decision:Literal["approved","rejected","paid"]
+    reference:str=Field(default="",max_length=120)
 
 def install(app,get_accounts,web):
     def accounts():
@@ -73,7 +101,7 @@ def install(app,get_accounts,web):
 
     @app.post("/api/account/register",status_code=202)
     def register(body:Register):
-        accounts().register(body.name,body.email,body.password)
+        accounts().register(body.name,body.email,body.password,body.attribution_kind,body.attribution_code)
         return {"message":"If eligible, a verification code has been sent. Check your email."}
 
     @app.post("/api/account/verification/request",status_code=202)
@@ -161,3 +189,62 @@ def install(app,get_accounts,web):
         actor=current(request,admin=True)
         if len(payment_id)!=32: raise HTTPException(404,"Payment not found")
         return payments.reverse(accounts().store,actor["id"],payment_id,**body.model_dump())
+
+    @app.exception_handler(rewards.RewardError)
+    async def reward_error(request,error):
+        return JSONResponse({"detail":str(error)},status_code=400)
+
+    @app.exception_handler(rewards.RewardConflict)
+    async def reward_conflict(request,error):
+        return JSONResponse({"detail":str(error)},status_code=409)
+
+    @app.get("/a/{code}")
+    def affiliate_entry(code:str):
+        valid=False
+        if len(code)<=64:
+            valid=rewards.affiliate_click(accounts().store,code)
+        return RedirectResponse("/account"+("?"+urlencode({"aff":code.upper()}) if valid else ""),status_code=303,headers={"Cache-Control":"no-store"})
+
+    @app.get("/api/account/rewards")
+    def reward_dashboard(request:Request):
+        user=current(request)
+        return rewards.dashboard(accounts().store,user["id"])
+
+    @app.post("/api/account/affiliate",status_code=202)
+    def affiliate_apply(body:AffiliateApply,request:Request):
+        user=current(request)
+        rewards.apply(accounts().store,user["id"],**body.model_dump())
+        return {"status":"pending"}
+
+    @app.post("/api/account/withdrawals",status_code=202)
+    def withdrawal_request(body:WithdrawalRequest,request:Request):
+        user=current(request)
+        return rewards.request_withdrawal(accounts().store,user["id"],body.amount_minor,body.method,str(body.request_id))
+
+    @app.get("/api/admin/rewards/{kind}")
+    def reward_report(kind:Literal["affiliates","commissions","withdrawals","referrals","audit"],request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(50,ge=1,le=100)):
+        actor=current(request,admin=True)
+        return rewards.admin_list(accounts().store,actor["id"],kind,page,page_size)
+
+    @app.post("/api/admin/affiliates/{owner}/review")
+    def review_affiliate(owner:str,body:AffiliateReview,request:Request):
+        actor=current(request,admin=True)
+        rewards.affiliate_review(accounts().store,actor["id"],owner,body.status)
+        return {"status":body.status}
+
+    @app.post("/api/admin/referrals/{owner}/block")
+    def referral_block(owner:str,body:ReferralBlock,request:Request):
+        actor=current(request,admin=True)
+        rewards.block_referral(accounts().store,actor["id"],owner,body.blocked)
+        return {"blocked":body.blocked}
+
+    @app.post("/api/admin/commissions/{payment_id}/review")
+    def commission_review(payment_id:str,body:CommissionReview,request:Request):
+        actor=current(request,admin=True)
+        rewards.review_commission(accounts().store,actor["id"],payment_id,body.decision)
+        return {"status":body.decision}
+
+    @app.post("/api/admin/withdrawals/{withdrawal_id}/review")
+    def withdrawal_review(withdrawal_id:str,body:WithdrawalReview,request:Request):
+        actor=current(request,admin=True)
+        return rewards.review_withdrawal(accounts().store,actor["id"],withdrawal_id,body.decision,body.reference)

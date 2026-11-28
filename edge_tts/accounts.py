@@ -122,7 +122,7 @@ class Accounts:
         db.execute("INSERT INTO account_tokens VALUES(?,?,?,?)",(digest(token),account_id,purpose,stamp()+TOKEN_AGE))
         return token
 
-    def register(self, name, email, password):
+    def register(self, name, email, password, attribution_kind=None, attribution_code=None):
         email=normalize_email(email)
         name=" ".join(name.split())
         if not 1<=len(name)<=100:
@@ -140,6 +140,8 @@ class Accounts:
                 db.execute("INSERT INTO accounts(id,email,name,password_hash,created_at,referral_code) VALUES(?,?,?,?,?,?)",
                            (account_id,email,name,encoded,stamp(),code))
                 db.execute("INSERT INTO account_subscriptions(account_id,assigned_at) VALUES(?,?)",(account_id,stamp()))
+                from .rewards import attribute
+                attribute(db,account_id,attribution_kind,attribution_code)
                 token=self._token(db,account_id,"verify")
                 audit(db,account_id,"registered_free")
             # Re-registering cannot alter credentials or invalidate a pending token.
@@ -174,6 +176,8 @@ class Accounts:
             account_id=row["account_id"]
             if purpose=="verify":
                 db.execute("UPDATE accounts SET verified_at=? WHERE id=? AND verified_at IS NULL",(stamp(),account_id))
+                from .rewards import verified
+                verified(db,account_id)
             else:
                 db.execute("UPDATE accounts SET password_hash=? WHERE id=?",(encoded,account_id))
                 db.execute("DELETE FROM account_sessions WHERE account_id=?",(account_id,))

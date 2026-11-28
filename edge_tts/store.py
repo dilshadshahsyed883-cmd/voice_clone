@@ -32,7 +32,7 @@ class Store:
             raise RuntimeError("Unsafe database path")
         with self.tx() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in ((0, 1, 2, 3, 4, 5) if account_mode else (0, 1, 2)):
+            if version not in ((0, 1, 2, 3, 4, 5, 6) if account_mode else (0, 1, 2)):
                 raise RuntimeError("Unsupported Edge database schema")
             db.execute("""CREATE TABLE IF NOT EXISTS jobs(
                 id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
@@ -91,7 +91,9 @@ class Store:
                 if version<5 and db.execute("SELECT 1 FROM account_subscriptions WHERE plan<>'FREE' OR paid_start IS NOT NULL OR paid_end IS NOT NULL LIMIT 1").fetchone():
                     raise RuntimeError("Reconcile staging-only paid entitlements before manual payment migration")
                 migrate_payments(db)
-                db.execute("PRAGMA user_version=5")
+                from .rewards import migrate as migrate_rewards
+                migrate_rewards(db)
+                db.execute("PRAGMA user_version=6")
             else:
                 db.execute("PRAGMA user_version=2")
 

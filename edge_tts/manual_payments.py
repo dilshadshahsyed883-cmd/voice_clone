@@ -96,6 +96,8 @@ def confirm(store,actor,*,email,plan,amount_pkr,method,reference,receipt_confirm
         # Disable the Phase 02 staging-only fallback as soon as real receipts exist.
         db.execute("UPDATE account_subscriptions SET plan='FREE',paid_start=NULL,paid_end=NULL WHERE account_id=?",(owner,))
         event(db,payment,actor,"confirmed",now)
+        from .rewards import payment_confirmed
+        payment_confirmed(db,payment)
         return dict(db.execute("SELECT * FROM manual_payments WHERE id=?",(payment,)).fetchone())
 
 def reverse(store,actor,payment_id,*,kind,reference):
@@ -116,6 +118,8 @@ def reverse(store,actor,payment_id,*,kind,reference):
         db.execute("""UPDATE manual_payments SET status=?,access_end=?,reversed_at=?,reversed_by=?,reversal_reference=?
             WHERE id=?""",(kind,access_end,now,actor,reference,payment_id))
         event(db,payment_id,actor,kind,now,reference)
+        from .rewards import payment_reversed
+        payment_reversed(db,payment_id,actor)
         return dict(db.execute("SELECT * FROM manual_payments WHERE id=?",(payment_id,)).fetchone())
 
 def user_payments(store,owner):
