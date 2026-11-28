@@ -103,7 +103,11 @@ def job_reservation(script):
     count=max(len(split_script(script,PRODUCTION_CHUNK)),len(split_script(script,MAX_CHUNK)))
     return max(JOB_RESERVE, 2*CHUNK_BYTES*count+8*1024**2)
 
-def create_app(data_root=None, public_origin=None, catalog=None, renderer=render_job, previewer=generate_preview, start_worker=True):
+def create_app(data_root=None, public_origin=None, catalog=None, renderer=render_job, previewer=generate_preview, start_worker=True, account_mode=None, account_mailer=None):
+    account_mode = os.environ.get("EDGE_TTS_ACCOUNT_MODE","anonymous") == "registered" if account_mode is None else account_mode
+    if account_mode and account_mailer is None:
+        from .account_mail import smtp_mailer
+        account_mailer=smtp_mailer()
     root=Path(data_root or os.environ.get("EDGE_TTS_DATA_ROOT","/var/lib/edge-tts-web")).absolute()
     origin=public_origin or os.environ.get("EDGE_TTS_PUBLIC_ORIGIN","https://edge.scenebuilder.online")
     catalog=catalog or VoiceCatalog()
@@ -112,6 +116,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     write_events=deque(); preview_events=deque(); zip_busy=False
     store=None
     sessions=None
+    accounts=None
     active_id=None; render_task=None; cancel_requested=False
 
     def safe_dirs():
@@ -212,14 +217,17 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
 
     @asynccontextmanager
     async def lifespan(app):
-        nonlocal store,sessions
+        nonlocal store,sessions,accounts
         safe_dirs(); lockpath=root/"service.lock"
         if lockpath.is_symlink(): raise RuntimeError("Unsafe service lock")
         fd=os.open(lockpath,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         task=None; retention_task=None
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            store=Store(root); sessions=Sessions(store.session_key); store.recover()
+            store=Store(root,account_mode=account_mode); sessions=Sessions(store.session_key); store.recover()
+            if account_mode:
+                from .accounts import Accounts
+                accounts=Accounts(store,account_mailer)
             expire_audio(retry_pending=True)
             for orphan in out.glob('bulk-*.zip'):
                 if orphan.is_file() and not orphan.is_symlink(): orphan.unlink()
@@ -266,7 +274,12 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             except HTTPException as e: return JSONResponse({"detail":e.detail},e.status_code)
         path=request.url.path
         if path=="/api/preferences" or path.startswith("/api/preferences/") or path=="/api/jobs" or path.startswith("/api/jobs/"):
-            owner=sessions.owner(request.cookies.get(COOKIE_NAME)) if sessions else None
+            if account_mode:
+                from .accounts import COOKIE
+                account=accounts.session(request.cookies.get(COOKIE)) if accounts else None
+                owner=account["id"] if account else None
+            else:
+                owner=sessions.owner(request.cookies.get(COOKIE_NAME)) if sessions else None
             if owner is None:
                 return JSONResponse({"detail":"Workspace session required; reload the page"},401,headers={"Cache-Control":"no-store"})
             request.state.owner=owner
@@ -277,7 +290,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["Referrer-Policy"]="no-referrer"
         response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        if request.url.path=="/" or request.url.path.startswith(("/api/","/s/")): response.headers["Cache-Control"]="no-store"
+        if request.url.path in ("/","/account") or request.url.path.startswith(("/api/","/s/")): response.headers["Cache-Control"]="no-store"
         return response
 
     app.mount("/static",StaticFiles(directory=WEB),name="static")
@@ -323,6 +336,12 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     @app.get("/api/session")
     async def workspace_session(request:Request):
         if sessions is None: raise HTTPException(503,"Workspace not ready")
+        if account_mode:
+            from .accounts import COOKIE
+            account=accounts.session(request.cookies.get(COOKIE))
+            response=JSONResponse({"ok":account is not None,"mode":"registered","account":account})
+            response.delete_cookie(COOKIE_NAME,path="/",secure=True,httponly=True,samesite="lax")
+            return response
         response=JSONResponse({"ok":True})
         if sessions.owner(request.cookies.get(COOKIE_NAME)) is None:
             response.set_cookie(COOKIE_NAME,sessions.issue(),max_age=SESSION_AGE,httponly=True,secure=True,samesite="lax",path="/")
@@ -444,6 +463,9 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     async def shared(token:str):
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}",token): raise Missing("Share link not found")
         return FileResponse(media(store.shared(token)),media_type="audio/mpeg")
+    if account_mode:
+        from .account_routes import install
+        install(app,lambda:accounts,WEB)
     return app
 
 if __name__=="__main__":

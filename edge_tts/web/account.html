@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Edge TTS — Account</title><link rel="stylesheet" href="/static/account.css"><script defer src="/static/account.js"></script></head>
+<body><header><a href="/">≋ Edge TTS</a><span>Account</span></header><main>
+<section id="profile" hidden><h1>Your account</h1><p id="identity"></p><p id="plan"></p><p id="referral"></p><p>Subscription usage and referral rewards will be enabled in later phases.</p><a class="primary" href="/">Voice Generator</a> <button id="logout">Log out</button></section>
+<section id="auth"><h1 id="heading">Sign in</h1><nav aria-label="Account actions"><button data-mode="login">Sign in</button><button data-mode="register">Register</button><button data-mode="verify">Verify email</button><button data-mode="recover">Recover password</button></nav>
+<form id="form">
+<div id="name-row" hidden><label for="name">Name</label><input id="name" maxlength="100" autocomplete="name"></div>
+<div id="email-row"><label for="email">Email</label><input id="email" type="email" maxlength="254" autocomplete="email"></div>
+<div id="password-row"><label for="password">Password</label><input id="password" type="password" maxlength="128" autocomplete="current-password"></div>
+<div id="otp-row"><label for="otp">Authenticator code (administrators only)</label><input id="otp" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div>
+<div id="remember-row"><label><input type="checkbox" id="remember"> Remember me</label></div>
+<div id="token-row" hidden><label for="token">One-time code from email</label><input id="token" maxlength="43" autocomplete="one-time-code"></div>
+<button type="submit" class="primary" id="submit">Sign in</button>
+<button type="button" id="request" hidden>Send another code</button>
+</form></section><p id="message" role="status" aria-live="polite"></p></main></body></html>

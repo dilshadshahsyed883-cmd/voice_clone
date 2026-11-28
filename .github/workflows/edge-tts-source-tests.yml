@@ -30,6 +30,7 @@ jobs:
         run: |
           python -m compileall -q edge_tts
           node --check edge_tts/web/app.js
+          node --check edge_tts/web/account.js
           for script in edge_tts/deploy/*.sh; do bash -n "$script"; done
       - name: Offline engine and backend tests
         run: python -m unittest discover -s edge_tts/tests -v

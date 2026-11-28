@@ -22,14 +22,14 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 class Store:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, account_mode=False):
         self.root = Path(root)
         self.path = self.root / "jobs.sqlite3"
         if self.path.is_symlink():
             raise RuntimeError("Unsafe database path")
         with self.tx() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in ((0, 1, 2, 3) if account_mode else (0, 1, 2)):
                 raise RuntimeError("Unsupported Edge database schema")
             db.execute("""CREATE TABLE IF NOT EXISTS jobs(
                 id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
@@ -73,7 +73,17 @@ class Store:
             db.execute("CREATE INDEX IF NOT EXISTS job_expiry ON jobs(status,deleted,expires_at)")
             # Persistent FIFO of waiting owners, not of all submitted jobs.
             db.execute("CREATE TABLE IF NOT EXISTS owner_turns(ticket INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT UNIQUE NOT NULL)")
-            db.execute("PRAGMA user_version=2")
+            if account_mode:
+                from .accounts import migrate
+                if version < 3 and db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]:
+                    raise RuntimeError("Drain anonymous jobs before account migration")
+                migrate(db)
+                # Existing anonymous owners are never claimed by new accounts.
+                if version < 3:
+                    db.execute("UPDATE jobs SET share_token=NULL")
+                db.execute("PRAGMA user_version=3")
+            else:
+                db.execute("PRAGMA user_version=2")
 
     @contextmanager
     def tx(self):
@@ -81,6 +91,7 @@ class Store:
         db.row_factory=sqlite3.Row
         try:
             db.execute("PRAGMA busy_timeout=10000")
+            db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
             yield db
