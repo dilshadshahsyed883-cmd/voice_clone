@@ -106,6 +106,28 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(attempts["A"], 2)
             self.assertEqual(output.read_bytes(), b"A|B|C|D")
 
+    async def test_experimental_speed_limits_are_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            async def synth(chunk, voice, rate, pitch, volume, target, stopped):
+                target.write_bytes(chunk.encode())
+            args = dict(job_id="speed", script="Hello.", voice="ur-PK-UzmaNeural",
+                        cache_dir=root/"cache", output_dir=root/"out", catalog=Catalog(),
+                        synthesis=synth, merge=merge, verify=verify)
+            with self.assertRaises(ValueError):
+                await render_job(**args, chunk_size=650, parallel_chunks=32)
+            with self.assertRaises(ValueError):
+                await render_job(**args, chunk_size=650, parallel_chunks=32, experimental_speed=True)
+            output = await render_job(**args, chunk_size=650, parallel_chunks=32,
+                                      experimental_speed=True, adaptive_throttle=True)
+            self.assertEqual(output.read_bytes(), b"Hello.")
+            with self.assertRaises(ValueError):
+                await render_job(**args, chunk_size=649, parallel_chunks=32,
+                                 experimental_speed=True, adaptive_throttle=True)
+            with self.assertRaises(ValueError):
+                await render_job(**args, chunk_size=650, parallel_chunks=33,
+                                 experimental_speed=True, adaptive_throttle=True)
+
     async def test_stop_and_invalid_voice(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

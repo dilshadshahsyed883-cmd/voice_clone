@@ -126,18 +126,24 @@ async def render_job(
     progress: Callable[[int, int], None] = lambda done, total: None,
     synthesis=synthesize_chunk, merge=concat_mp3, verify=verify_mp3,
     adaptive_throttle: bool = False, throttle_notice: Callable[[int], None] = lambda limit: None,
+    experimental_speed: bool = False,
 ) -> Path:
     """Return verified MP3, in original script order. Exceptions are caller-visible."""
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", job_id):
         raise ValueError("Invalid job ID")
     text = validate_script(script)
     validate_controls(rate, pitch, volume)
-    if type(chunk_size) is not int or not 800 <= chunk_size <= MAX_CHUNK:
-        raise ValueError("Chunk size must be 800-2600")
-    if type(parallel_chunks) is not int or not 1 <= parallel_chunks <= 20:
-        raise ValueError("Parallel chunks must be 1-20")
+    min_chunk, max_streams = (650, 32) if experimental_speed else (800, 20)
+    if experimental_speed and not adaptive_throttle:
+        raise ValueError("Experimental speed requires adaptive throttling")
+    if type(chunk_size) is not int or not min_chunk <= chunk_size <= MAX_CHUNK:
+        raise ValueError(f"Chunk size must be {min_chunk}-{MAX_CHUNK}")
+    if type(parallel_chunks) is not int or not 1 <= parallel_chunks <= max_streams:
+        raise ValueError(f"Parallel chunks must be 1-{max_streams}")
     await catalog.require(voice)
     chunks = split_script(text, chunk_size)
+    if experimental_speed and len(chunks) > 64:
+        raise ValueError("Experimental benchmark limited to 64 chunks")
     signature = work_signature(text, voice, rate, pitch, volume, chunk_size)
     work = Path(cache_dir) / (job_id + "-" + signature)
     work.mkdir(parents=True, exist_ok=True)
