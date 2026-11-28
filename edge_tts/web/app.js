@@ -120,16 +120,17 @@
     $("bulk-download").hidden=!state.selected.size||![...state.selected].every(id=>state.jobs.some(j=>j.id===id&&completed(j)));
   }
   function renderHistory(force=false){
-    const signature=JSON.stringify(state.jobs);
+    // Chunk counters are internal; do not rebuild the animated bar on each chunk update.
+    const signature=JSON.stringify(state.jobs.map(({completed_chunks,total_chunks,...visible})=>visible));
     if(!force&&signature===historySignature)return;
     historySignature=signature;
     const openMenu=$("history-list").querySelector("details[open]")?.dataset.id;
     const scroll=$("history-list").parentElement.scrollTop;
     $("history-list").innerHTML=state.jobs.map(j=>{
       const id=esc(j.id), done=completed(j), isActive=active(j), voice=voiceById(j.voice_id);
-      const duration=Math.max(0,Number(j.duration_seconds)||0), total=Math.max(1,Number(j.total_chunks)||1), finished=Math.max(0,Math.min(total,Number(j.completed_chunks)||0));
+      const duration=Math.max(0,Number(j.duration_seconds)||0);
       return '<article class="job" data-job="'+id+'"><div class="job-head"><input type="checkbox" data-action="select" data-id="'+id+'" aria-label="Select narration" '+(state.selected.has(j.id)?"checked ":"")+(isActive?"disabled":"")+'><div class="job-info"><div class="job-title" title="'+esc(j.title)+'">'+esc(j.title||"Narration")+'</div><div class="job-meta"><span class="muted">'+esc(j.voice_name||voice?.name||j.voice_id)+'</span><span class="status '+(done?"completed":j.status==="failed"?"failed":"")+'">'+statusLabel(j.status)+'</span></div></div>'+(!isActive?'<details class="job-menu" data-id="'+id+'" '+(openMenu===j.id?"open":"")+'><summary aria-label="Narration actions">⋮</summary><div class="menu-items">'+(done?'<button data-action="rename" data-id="'+id+'">✎ Rename</button>':"")+'<button class="danger" data-action="delete" data-id="'+id+'">Delete</button></div></details>':"")+'</div>'+
-      (done?'<div class="audio-row"><button data-action="play" data-id="'+id+'" aria-label="Play or pause">'+(playing===j.id&&!audio.paused?"Ⅱ":"▷")+'</button><input type="range" class="seek" data-action="seek" data-id="'+id+'" min="0" max="'+duration+'" step="0.1" value="'+(playing===j.id?audio.currentTime:0)+'" aria-label="Audio position"><span class="time">'+fmt(playing===j.id?audio.currentTime:0)+' / '+fmt(duration)+'</span></div>':isActive?'<progress value="'+finished+'" max="'+total+'"></progress><span class="muted">'+finished+' / '+total+' chunks</span>':j.status==="failed"?'<p class="inline-error">'+esc(j.error||"Generation failed.")+'</p><button data-action="retry" data-id="'+id+'">Retry</button>':"")+
+      (done?'<div class="audio-row"><button data-action="play" data-id="'+id+'" aria-label="Play or pause">'+(playing===j.id&&!audio.paused?"Ⅱ":"▷")+'</button><input type="range" class="seek" data-action="seek" data-id="'+id+'" min="0" max="'+duration+'" step="0.1" value="'+(playing===j.id?audio.currentTime:0)+'" aria-label="Audio position"><span class="time">'+fmt(playing===j.id?audio.currentTime:0)+' / '+fmt(duration)+'</span></div>':isActive?'<div class="job-progress'+(j.status==="queued"?" queued":"")+'" role="progressbar" aria-label="'+(j.status==="queued"?"Narration queued":"Generating narration")+'"><span aria-hidden="true"></span></div>':j.status==="failed"?'<p class="inline-error">'+esc(j.error||"Generation failed.")+'</p><button data-action="retry" data-id="'+id+'">Retry</button>':"")+
       '<div class="job-bottom"><time>'+esc(jobDate(j.created_at))+'</time>'+(done?'<button data-action="share" data-id="'+id+'">Share</button><button data-action="download" data-id="'+id+'">↓ Download</button>':"")+'<button data-action="restore" data-id="'+id+'" title="Restore script and voice" aria-label="Restore script and voice">↶</button></div></article>';
     }).join("")||empty("No narration history yet. Generate your first script.");
     $("history-list").parentElement.scrollTop=scroll;
