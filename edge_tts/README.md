@@ -14,9 +14,12 @@ Approved UI concept; implementation pending. This directory is the dedicated sco
 Source reference: Rajudesktop main, edge_voice_studio/core.py, engine.py, store.py and corresponding tests. Adapt, do not modify Rajudesktop. Preserve sentence-aware splitting (default 2,600 characters), ordered MP3 merge, atomic chunk writes, rolling parallelism (desktop default 10; validate VPS limits), 240-second timeout and three total attempts per chunk. Preserve completed chunks on retry and verify output before completion. Remove English-only validation only in the new app. No Whisper/SRT, PyInstaller, desktop GUI, or GPU dependency.
 
 ## Web runtime
-Proposed FastAPI + HTML/CSS/JS, SQLite, FFmpeg; isolated storage, atomic job claims, duplicate submission prevention, authenticated access, restart recovery, actual audio playback/download, revocable share links. Validate online service access, permitted usage and throttling before deploying. Target domain edge.scenebuilder.online. Hostinger screenshot shows A record edge -> 137.74.162.143, TTL 14400 seconds. Verify public DNS resolution, routing, TLS and service identity before deployment.
+Proposed FastAPI + HTML/CSS/JS, SQLite, FFmpeg; isolated storage, atomic job claims, duplicate submission prevention, direct access without username/password or login for initial V1, restart recovery, actual audio playback/download, revocable share links. Validate online service access, permitted usage and throttling before deploying. Target domain edge.scenebuilder.online. Hostinger screenshot shows A record edge -> 137.74.162.143, TTL 14400 seconds. Verify public DNS resolution, routing, TLS and service identity before deployment.
 
 ## Isolation
 Keep all new Edge TTS app source under edge_tts/. Existing main index, image-contract, GPU branches, deployment workflows, Salad container, and existing web control are unchanged. Edge TTS does not publish or switch a GPU image. No new Salad container or GPU control. Any VPS routing/service changes require separate deployment verification and must respect docs/SHARED_SALAD_ARCHITECTURE.md.
 
 This commit records the project folder and approved scope only; it does not implement or deploy the web application.
+
+## Initial access policy
+User requested direct opening without username/password for now. No login page. Until authentication is added, anyone able to reach the public service may access shared history and submit jobs; keep sensitive scripts out of it. Apply server-side rate limits, request size limits, bounded job concurrency and storage quotas. Do not expose unrelated VPS files or services. No public deployment performed by this documentation change.
