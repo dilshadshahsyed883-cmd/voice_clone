@@ -7,6 +7,7 @@ import re
 import secrets
 import sqlite3
 import struct
+import threading
 import time
 import uuid
 
@@ -17,6 +18,7 @@ TOKEN_AGE = 3600
 EMAIL = re.compile(r"[a-z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}", re.ASCII)
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 FREE_QUOTA = 20000
+HASH_SLOTS = threading.BoundedSemaphore(2)
 
 class Invalid(Exception): pass
 class Denied(Exception): pass
@@ -67,8 +69,13 @@ def normalize_email(value):
 
 def password_hash(password, salt=None):
     salt = salt or secrets.token_bytes(16)
-    result = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024, dklen=32)
-    return salt.hex()+":"+result.hex()
+    if not HASH_SLOTS.acquire(timeout=2):
+        raise Throttled("Authentication is busy; try again shortly")
+    try:
+        result = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024, dklen=32)
+        return salt.hex()+":"+result.hex()
+    finally:
+        HASH_SLOTS.release()
 
 def password_matches(password, encoded):
     try:
