@@ -1,4 +1,4 @@
-import tempfile, unittest, uuid, shutil, sqlite3, time, asyncio, threading
+import tempfile, unittest, uuid, shutil, sqlite3, time, asyncio, threading, io, zipfile
 from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
@@ -154,16 +154,35 @@ class BackendTests(unittest.TestCase):
         audio=self.root/"audio"/(id+".mp3");audio.write_bytes(b"0123456789")
         self.assertEqual(self.client.get("/api/jobs/"+id+"/audio",headers={"Range":"bytes=0-2"}).status_code,206)
         self.assertEqual(self.client.patch("/api/jobs/"+id,json={"title":"New"}).status_code,204)
-        self.assertIn("New",self.client.get("/api/jobs/"+id+"/download").headers["content-disposition"])
+        self.assertEqual(self.client.get("/api/jobs/"+id+"/download").headers["content-disposition"], 'attachment; filename="New.mp3"')
         url=self.client.post("/api/jobs/"+id+"/share").json()["url"]
         path="/s/"+url.rsplit("/",1)[-1]
         self.assertEqual(self.client.get(path).status_code,200)
         self.assertEqual(self.client.delete("/api/jobs/"+id+"/share").status_code,204)
         self.assertEqual(self.client.get(path).status_code,404)
-        self.assertEqual(self.client.post("/api/jobs/bulk-download",json={"ids":[id]}).status_code,200)
+        result=self.client.post("/api/jobs/bulk-download",json={"ids":[id]})
+        self.assertEqual(result.status_code,200)
+        with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
+            self.assertEqual(archive.namelist(),["New.mp3"])
+            self.assertEqual(archive.read("New.mp3"),b"0123456789")
         self.assertEqual(self.client.delete("/api/jobs/"+id).status_code,204)
         self.assertFalse(audio.exists())
         self.assertEqual(self.client.get("/api/jobs/"+id).status_code,404)
+    def test_download_duplicate_titles(self):
+        ids=[]
+        store=self.app.state.store
+        for title,content in (("cok",b"first"),("cok",b"second"),("COK",b"third")):
+            _,jid=self.submit(title)
+            self.assertEqual(store.claim()["id"],jid)
+            store.finish(jid,1)
+            (self.root/"audio"/(jid+".mp3")).write_bytes(content)
+            self.assertEqual(self.client.patch("/api/jobs/"+jid,json={"title":title}).status_code,204)
+            ids.append(jid)
+        result=self.client.post("/api/jobs/bulk-download",json={"ids":ids})
+        self.assertEqual(result.status_code,200)
+        with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
+            self.assertEqual(archive.namelist(),["cok.mp3","cok (1).mp3","COK (2).mp3"])
+            self.assertEqual([archive.read(n) for n in archive.namelist()],[b"first",b"second",b"third"])
     def test_native_controls_snapshot_retry_preferences(self):
         settings={"rate":20,"pitch":-15,"volume":10}
         body={"script":"Native controls","voice_id":"ur-PK-UzmaNeural","request_id":str(uuid.uuid4()),**settings}
