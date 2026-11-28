@@ -3,9 +3,9 @@ from fastapi import Request, HTTPException, Query
 from typing import Literal
 from uuid import UUID
 from urllib.parse import urlencode
-from . import rewards
+from . import rewards, marketing
 from . import manual_payments as payments
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from .accounts import COOKIE, Invalid, Denied, Throttled
 from .sessions import COOKIE_NAME
@@ -21,6 +21,8 @@ class Register(Email):
     password:str=Field(min_length=12,max_length=128)
     attribution_kind:Literal["referral","affiliate"]|None=None
     attribution_code:str|None=Field(default=None,max_length=64)
+    utm_source:str|None=Field(default=None,max_length=64)
+    utm_campaign:str|None=Field(default=None,max_length=64)
 
 class Login(Email):
     password:str=Field(min_length=1,max_length=128)
@@ -71,6 +73,22 @@ class WithdrawalReview(Strict):
     decision:Literal["approved","rejected","paid"]
     reference:str=Field(default="",max_length=120)
 
+class Campaign(Strict):
+    slug:str=Field(min_length=1,max_length=64)
+    source:str=Field(min_length=1,max_length=64)
+    title:str=Field(min_length=1,max_length=120)
+    enabled:bool=Field(strict=True)
+
+class Banner(Strict):
+    text:str=Field(min_length=1,max_length=240)
+    destination:str=Field(max_length=100)
+    enabled:bool=Field(strict=True)
+    starts_at:int=Field(strict=True,ge=0,le=4102444800)
+    ends_at:int=Field(strict=True,ge=0,le=4102444800)
+
+class Suspend(Strict):
+    suspended:bool=Field(strict=True)
+
 def install(app,get_accounts,web):
     def accounts():
         service=get_accounts()
@@ -104,7 +122,7 @@ def install(app,get_accounts,web):
 
     @app.post("/api/account/register",status_code=202)
     def register(body:Register):
-        accounts().register(body.name,body.email,body.password,body.attribution_kind,body.attribution_code)
+        accounts().register(body.name,body.email,body.password,body.attribution_kind,body.attribution_code,body.utm_source,body.utm_campaign)
         return {"message":"If eligible, a verification code has been sent. Check your email."}
 
     @app.post("/api/account/verification/request",status_code=202)
@@ -189,7 +207,7 @@ def install(app,get_accounts,web):
     @app.get("/admin/finance")
     def finance_page(request:Request):
         current(request,admin=True)
-        return FileResponse(web/"finance.html",media_type="text/html",headers={"Cache-Control":"no-store"})
+        return FileResponse(web/"admin.html",media_type="text/html",headers={"Cache-Control":"no-store"})
 
     @app.get("/api/admin/payments")
     def payment_list(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(50,ge=1,le=100)):
@@ -265,3 +283,64 @@ def install(app,get_accounts,web):
     def withdrawal_review(withdrawal_id:str,body:WithdrawalReview,request:Request):
         actor=current(request,admin=True)
         return rewards.review_withdrawal(accounts().store,actor["id"],withdrawal_id,body.decision,body.reference)
+
+    @app.get("/admin")
+    def admin_page(request:Request):
+        current(request,admin=True)
+        return FileResponse(web/"admin.html",media_type="text/html",headers={"Cache-Control":"no-store"})
+
+    @app.get("/api/admin/overview")
+    def admin_overview(request:Request):
+        actor=current(request,admin=True)
+        return marketing.overview(accounts().store,actor["id"])
+
+    @app.get("/api/admin/users")
+    def admin_users(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(50,ge=1,le=100),q:str=Query("",max_length=254)):
+        actor=current(request,admin=True)
+        return marketing.users(accounts().store,actor["id"],page,page_size,q)
+
+    @app.post("/api/admin/users/{owner}/suspend")
+    def admin_suspend(owner:str,body:Suspend,request:Request):
+        actor=current(request,admin=True)
+        marketing.suspend(accounts().store,actor["id"],owner,body.suspended)
+        return {"suspended":body.suspended}
+
+    @app.get("/api/admin/audit")
+    def admin_audit(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(50,ge=1,le=100)):
+        actor=current(request,admin=True)
+        return marketing.audit_page(accounts().store,actor["id"],page,page_size)
+
+    @app.get("/api/admin/export/{kind}")
+    def export(kind:Literal["payments","commissions","withdrawals","users"],request:Request):
+        actor=current(request,admin=True)
+        content=marketing.csv_report(accounts().store,actor["id"],kind)
+        return Response(content,media_type="text/csv",headers={"Content-Disposition":'attachment; filename="'+kind+'.csv"'})
+
+    @app.get("/api/admin/marketing")
+    def marketing_report(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(50,ge=1,le=100)):
+        actor=current(request,admin=True)
+        return marketing.campaigns(accounts().store,actor["id"],page,page_size)
+
+    @app.post("/api/admin/marketing/campaign")
+    def campaign(body:Campaign,request:Request):
+        actor=current(request,admin=True)
+        marketing.save_campaign(accounts().store,actor["id"],**body.model_dump())
+        return {"ok":True}
+
+    @app.post("/api/admin/marketing/banner")
+    def banner(body:Banner,request:Request):
+        actor=current(request,admin=True)
+        marketing.save_banner(accounts().store,actor["id"],**body.model_dump())
+        return {"ok":True}
+
+    @app.get("/api/marketing/banner")
+    def active_banner():
+        return {"banner":marketing.public_banner(accounts().store)}
+
+    @app.get("/landing")
+    @app.get("/pricing")
+    @app.get("/refer")
+    @app.get("/affiliate")
+    def marketing_page(utm_source:str|None=Query(None,max_length=64),utm_campaign:str|None=Query(None,max_length=64)):
+        marketing.visit(accounts().store,utm_source,utm_campaign)
+        return FileResponse(web/"landing.html",media_type="text/html",headers={"Cache-Control":"no-store"})

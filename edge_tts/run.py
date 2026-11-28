@@ -302,12 +302,22 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["Referrer-Policy"]="no-referrer"
         response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        if request.url.path in ("/","/account") or request.url.path.startswith(("/api/","/s/")): response.headers["Cache-Control"]="no-store"
+        if request.url.path in ("/","/account","/generate") or request.url.path.startswith("/admin") or request.url.path.startswith(("/api/","/s/")): response.headers["Cache-Control"]="no-store"
         return response
 
     app.mount("/static",StaticFiles(directory=WEB),name="static")
     @app.get("/")
-    async def index(): return FileResponse(WEB/"index.html",media_type="text/html")
+    async def index(request:Request):
+        if account_mode:
+            from .accounts import COOKIE
+            account=accounts.session(request.cookies.get(COOKIE)) if accounts else None
+            if not account:
+                from . import marketing
+                marketing.visit(store,request.query_params.get("utm_source"),request.query_params.get("utm_campaign"))
+                return FileResponse(WEB/"landing.html",media_type="text/html")
+        return FileResponse(WEB/"index.html",media_type="text/html")
+    @app.get("/generate")
+    async def generator(): return FileResponse(WEB/"index.html",media_type="text/html")
     @app.get("/healthz")
     async def health():
         if store is None: raise HTTPException(503,"Database not ready")

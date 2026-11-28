@@ -122,7 +122,7 @@ class Accounts:
         db.execute("INSERT INTO account_tokens VALUES(?,?,?,?)",(digest(token),account_id,purpose,stamp()+TOKEN_AGE))
         return token
 
-    def register(self, name, email, password, attribution_kind=None, attribution_code=None):
+    def register(self, name, email, password, attribution_kind=None, attribution_code=None, utm_source=None, utm_campaign=None):
         email=normalize_email(email)
         name=" ".join(name.split())
         if not 1<=len(name)<=100:
@@ -142,6 +142,8 @@ class Accounts:
                 db.execute("INSERT INTO account_subscriptions(account_id,assigned_at) VALUES(?,?)",(account_id,stamp()))
                 from .rewards import attribute
                 attribute(db,account_id,attribution_kind,attribution_code)
+                from .marketing import attribute as campaign_attribute
+                campaign_attribute(db,account_id,utm_source,utm_campaign)
                 token=self._token(db,account_id,"verify")
                 audit(db,account_id,"registered_free")
             # Re-registering cannot alter credentials or invalidate a pending token.

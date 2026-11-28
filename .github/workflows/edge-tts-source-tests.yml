@@ -32,6 +32,8 @@ jobs:
           node --check edge_tts/web/app.js
           node --check edge_tts/web/account.js
           node --check edge_tts/web/finance.js
+          node --check edge_tts/web/admin.js
+          node --check edge_tts/web/landing.js
           for script in edge_tts/deploy/*.sh; do bash -n "$script"; done
       - name: Offline engine and backend tests
         run: python -m unittest discover -s edge_tts/tests -v

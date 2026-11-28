@@ -1,7 +1,8 @@
 (()=>{"use strict";
 const $=id=>document.getElementById(id);let mode="login",busy=false;
 const tell=s=>$("message").textContent=s;
-const attribution=[...new URLSearchParams(location.search)].find(([k,v])=>["ref","aff"].includes(k)&&/^[A-Za-z0-9]{1,64}$/.test(v));
+const params=new URLSearchParams(location.search);
+const attribution=[...params].find(([k,v])=>["ref","aff"].includes(k)&&/^[A-Za-z0-9]{1,64}$/.test(v));
 if(attribution){$("attribution-note").hidden=false;$("attribution-note").textContent="Invitation detected. It applies only when you register a new account.";}
 async function api(path,body){const options={cache:"no-store",headers:{Accept:"application/json"}};if(body!==undefined){options.method="POST";options.headers["Content-Type"]="application/json";options.body=JSON.stringify(body)}const r=await fetch("/api/"+path,options);let result={};try{result=await r.json()}catch(_){}if(!r.ok)throw Error(typeof result.detail==="string"?result.detail:"Request failed ("+r.status+")");return result}
 function show(next){mode=next;const login=mode==="login",reg=mode==="register",verify=mode==="verify",recover=mode==="recover";
@@ -16,7 +17,7 @@ document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{if(!busy)show
 async function action(fn,report=tell){if(busy)return;busy=true;const buttons=[...document.querySelectorAll("form button[type=submit]")];buttons.forEach(b=>b.disabled=true);$("request").disabled=true;try{await fn()}catch(e){report(e.message)}finally{busy=false;buttons.forEach(b=>b.disabled=false);$("request").disabled=false}}
 $("form").onsubmit=e=>{e.preventDefault();action(async()=>{let email=$("email").value,password=$("password").value,token=$("token").value.trim(),result;
 if(mode==="login"){await api("account/login",{email,password,remember:$("remember").checked,otp:$("otp").value});location.replace("/");return}
-if(mode==="register"){result=await api("account/register",{name:$("name").value,email,password,...(attribution?{attribution_kind:attribution[0]==="ref"?"referral":"affiliate",attribution_code:attribution[1]}:{})});show("verify")}
+if(mode==="register"){result=await api("account/register",{name:$("name").value,email,password,...(attribution?{attribution_kind:attribution[0]==="ref"?"referral":"affiliate",attribution_code:attribution[1]}:{}),...Object.fromEntries(["utm_source","utm_campaign"].filter(k=>/^[a-z0-9][a-z0-9_-]{0,63}$/.test(params.get(k)||"")).map(k=>[k,params.get(k)]))});show("verify")}
 else if(mode==="verify"){result=await api("account/verification/confirm",{token});show("login")}
 else{result=await api("account/password/reset",{token,password});show("login")}
 tell(result.message)})};
@@ -76,7 +77,7 @@ $("logout-all").onclick=()=>{if(window.confirm("Sign out all devices?"))action(a
 function theme(value){document.documentElement.dataset.theme=value;$("account-theme").textContent=value==="dark"?"☀":"☾"}
 try{theme(localStorage.getItem("edge-theme")||"light")}catch(_){theme("light")}
 $("account-theme").onclick=()=>{const next=document.documentElement.dataset.theme==="dark"?"light":"dark";theme(next);try{localStorage.setItem("edge-theme",next)}catch(_){}};
-show(attribution?"register":"login");
+show(attribution||params.get("mode")==="register"?"register":"login");
 api("session").then(async s=>{if(s.mode!=="registered"){location.replace("/");return}if(!s.ok||!s.account)return;account=s.account;
 $("profile").hidden=false;$("auth").hidden=true;$("workspace-navigation").hidden=false;$("header-plan").hidden=false;$("header-plan").textContent=account.plan;$("account-layout").classList.add("signed-in");fillProfile();activateTab(new URLSearchParams(location.search).get("tab")||"subscription");
 if(workspaceTab==="subscription")await loadSubscription();if(workspaceTab==="rewards")await loadRewards();

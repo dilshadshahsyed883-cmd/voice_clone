@@ -367,7 +367,7 @@
     finally{batchBusy=false;state.submitting=false;updateEditor();$("batch-submit").disabled=false;$("batch-add").disabled=$("batch-scripts").children.length>=10;fields.forEach(f=>f.disabled=false);}
   };
   // Obtain the secure cookie before making any private API requests.
-  api("/session").then(session=>{if(session.mode==="registered"){if(!session.ok){window.location.replace("/account"+window.location.search);return;} registered=true;document.documentElement.classList.add("registered-workspace");$("registered-nav").hidden=false;$("edge-nav").textContent="Voice Generator";$("account-link").hidden=false;refreshEntitlement();setInterval(()=>{if(!document.hidden)refreshEntitlement()},10000);}return Promise.allSettled([loadPrefs(),loadCatalog()]);}).catch(e=>{
+  api("/session").then(session=>{if(session.mode==="registered"){if(!session.ok){window.location.replace("/account"+window.location.search);return;} registered=true;document.documentElement.classList.add("registered-workspace");$("registered-nav").hidden=false;api("/marketing/banner").then(d=>{if(d.banner){const el=$("generator-promotion");el.textContent=d.banner.text;el.href=d.banner.destination;el.hidden=false;}}).catch(()=>{});$("edge-nav").textContent="Voice Generator";$("account-link").hidden=false;refreshEntitlement();setInterval(()=>{if(!document.hidden)refreshEntitlement()},10000);}return Promise.allSettled([loadPrefs(),loadCatalog()]);}).catch(e=>{
     state.prefsReady=false;showControls();updateEditor();connection("Workspace unavailable");
     $("settings-error").textContent="Workspace unavailable. Reload to retry: "+errorMessage(e);
     $("settings-error").hidden=false;

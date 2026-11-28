@@ -1,0 +1,12 @@
+(()=>{"use strict";
+const $=id=>document.getElementById(id),q=new URLSearchParams(location.search);
+const keys=["utm_source","utm_campaign","ref","aff"];
+function withQuery(href){const u=new URL(href,location.origin);if(u.origin!==location.origin)return href;for(const k of keys){const v=q.get(k);if(v&&/^[a-zA-Z0-9_-]{1,64}$/.test(v))u.searchParams.set(k,v)}return u.pathname+u.search+u.hash}
+document.querySelectorAll("[data-campaign-link]").forEach(a=>a.href=withQuery(a.getAttribute("href")));
+const focus={"/pricing":"pricing","/refer":"referral","/affiliate":"affiliate"}[location.pathname];if(focus){$("hero").hidden=true;for(const id of ["pricing","referral","affiliate"])$(id).hidden=id!==focus;}
+async function api(path){const r=await fetch("/api/"+path,{cache:"no-store"});if(!r.ok)throw Error("Information unavailable.");return r.json()}
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+api("plans").then(d=>{for(const p of d.plans){const card=el("article",undefined,"workspace-panel plan-card");card.append(el("h2",p.id),el("strong","Rs. "+p.price_pkr.toLocaleString(),"plan-price"),el("span","/ month","muted"));const list=el("ul");for(const f of [p.quota===null?"Unlimited monthly characters (fair use)":p.quota.toLocaleString()+" characters/month",p.id==="FREE"?"Basic voices":"Full voice library",p.id==="PRO"?"Highest queue priority":p.id==="PLUS"?"Priority queue":"Standard queue","MP3 downloads",p.audio_hours+"-hour audio retention",...(p.batch?["Batch generation"]:[])])list.append(el("li",f));card.append(list);const a=el("a",p.id==="FREE"?"Register free":"Buy on WhatsApp",p.id==="FREE"?"landing-cta":"support-whatsapp buy-button");a.href=p.id==="FREE"?withQuery("/account?mode=register"):"https://wa.me/923442277804?text="+encodeURIComponent("Hello, I want to buy Edge TTS "+p.id);if(p.id!=="FREE"){a.target="_blank";a.rel="noopener noreferrer"}card.append(a);$("plans").append(card)}}).catch(e=>$("pricing-message").textContent=e.message);
+api("marketing/banner").then(d=>{if(d.banner){const a=$("promotion");a.textContent=d.banner.text;a.href=withQuery(d.banner.destination);a.hidden=false}}).catch(()=>{});
+function theme(t){document.documentElement.dataset.theme=t;$("theme").textContent=t==="dark"?"☀":"☾"}try{theme(localStorage.getItem("edge-theme")||"light")}catch(_){theme("light")}$("theme").onclick=()=>{const t=document.documentElement.dataset.theme==="dark"?"light":"dark";theme(t);try{localStorage.setItem("edge-theme",t)}catch(_){}};
+})();
