@@ -1,5 +1,7 @@
 """Account HTTP routes, mounted only in registered mode."""
-from fastapi import Request, HTTPException
+from fastapi import Request, HTTPException, Query
+from typing import Literal
+from . import manual_payments as payments
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from .accounts import COOKIE, Invalid, Denied, Throttled
@@ -25,6 +27,18 @@ class Code(Strict):
 
 class Reset(Code):
     password:str=Field(min_length=12,max_length=128)
+
+class ManualPayment(Strict):
+    email:str=Field(min_length=3,max_length=254)
+    plan:Literal["PLUS","PRO"]
+    amount_pkr:int=Field(strict=True,ge=1,le=1500)
+    method:Literal["bank","jazzcash","easypaisa","other"]
+    reference:str=Field(min_length=3,max_length=120)
+    receipt_confirmed:bool=Field(strict=True)
+
+class Reversal(Strict):
+    kind:Literal["refunded","chargeback"]
+    reference:str=Field(min_length=3,max_length=120)
 
 def install(app,get_accounts,web):
     def accounts():
@@ -109,3 +123,41 @@ def install(app,get_accounts,web):
     def admin_session(request:Request):
         user=current(request,admin=True)
         return {"id":user["id"],"role":"admin"}
+
+    @app.exception_handler(payments.PaymentError)
+    async def payment_error(request,error):
+        return JSONResponse({"detail":str(error)},status_code=400)
+
+    @app.exception_handler(payments.PaymentConflict)
+    async def payment_conflict(request,error):
+        return JSONResponse({"detail":str(error)},status_code=409)
+
+    @app.get("/api/payment/contact")
+    def contact():
+        return {"method":"manual_whatsapp","number":"+92 344 2277804","url":payments.WHATSAPP_URL,"auto_renewal":False}
+
+    @app.get("/api/account/payments")
+    def payment_history(request:Request):
+        user=current(request)
+        return {"items":payments.user_payments(accounts().store,user["id"])}
+
+    @app.get("/admin/finance")
+    def finance_page(request:Request):
+        current(request,admin=True)
+        return FileResponse(web/"finance.html",media_type="text/html",headers={"Cache-Control":"no-store"})
+
+    @app.get("/api/admin/payments")
+    def payment_list(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(50,ge=1,le=100)):
+        actor=current(request,admin=True)
+        return payments.admin_payments(accounts().store,actor["id"],page,page_size)
+
+    @app.post("/api/admin/payments/confirm")
+    def confirm_payment(body:ManualPayment,request:Request):
+        actor=current(request,admin=True)
+        return payments.confirm(accounts().store,actor["id"],**body.model_dump())
+
+    @app.post("/api/admin/payments/{payment_id}/reverse")
+    def reverse_payment(payment_id:str,body:Reversal,request:Request):
+        actor=current(request,admin=True)
+        if len(payment_id)!=32: raise HTTPException(404,"Payment not found")
+        return payments.reverse(accounts().store,actor["id"],payment_id,**body.model_dump())

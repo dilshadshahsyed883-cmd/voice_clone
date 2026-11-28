@@ -75,6 +75,18 @@ def period(db,owner,now=None):
         JOIN accounts a ON a.id=s.account_id WHERE s.account_id=?""",(owner,)).fetchone()
     if not row or row["suspended"] or row["verified_at"] is None:
         raise EntitlementError("Active verified account required")
+    # Confirmed manual receipts are the authority for real paid access.
+    active=db.execute("""SELECT plan,period_start,access_end FROM manual_payments
+        WHERE account_id=? AND status='confirmed' AND period_start<=? AND access_end>?
+        ORDER BY period_start DESC LIMIT 1""",(owner,now,now)).fetchone()
+    if active:
+        return active["plan"],active["period_start"],active["access_end"]
+    prior=db.execute("""SELECT MAX(access_end) FROM manual_payments
+        WHERE account_id=? AND period_start<=? AND access_end<=? AND access_end>period_start""",(owner,now,now)).fetchone()[0]
+    if db.execute("SELECT 1 FROM manual_payments WHERE account_id=? LIMIT 1",(owner,)).fetchone():
+        start,end=free_period(max(row["assigned_at"],prior or row["assigned_at"]),now)
+        return "FREE",start,end
+    # Phase 02 fixture compatibility only; v5 migration rejects legacy paid data.
     start,end=row["paid_start"],row["paid_end"]
     if row["plan"] in ("PLUS","PRO") and start is not None and end is not None and start<=now<end:
         return row["plan"],start,end
@@ -94,7 +106,12 @@ def summary(db,owner,now=None):
     used=sums.get("consumed",0)
     reserved=sums.get("reserved",0)
     limit=PLANS[plan]["quota"]
+    at=timestamp() if now is None else now
+    next_paid=db.execute("""SELECT plan,period_start,period_end FROM manual_payments
+        WHERE account_id=? AND status='confirmed' AND period_start>? AND access_end>period_start
+        ORDER BY period_start LIMIT 1""",(owner,at)).fetchone()
     return {"plan":plan,"monthly_price_pkr":PLANS[plan]["price_pkr"],"character_quota":limit,
+            "billing_method":"manual_whatsapp","auto_renewal":False,"scheduled_plan":dict(next_paid) if next_paid else None,
             "characters_used":used,"characters_reserved":reserved,
             "characters_remaining":None if limit is None else max(0,limit-used-reserved),
             "cycle_start":start,"cycle_end":end,"renewal_date":end if plan!="FREE" else None,

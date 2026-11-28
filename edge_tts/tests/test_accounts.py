@@ -66,7 +66,7 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/admin/session").status_code,403)
         self.assertEqual(self.client.get("/api/preferences").status_code,200)
         with self.app.state.store.tx() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],4)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],5)
             self.assertNotEqual(db.execute("SELECT password_hash FROM accounts").fetchone()[0],self.password)
             self.assertEqual(db.execute("SELECT count(*) FROM account_subscriptions").fetchone()[0],1)
             self.assertEqual(db.execute("SELECT count(*) FROM account_tokens").fetchone()[0],0)
