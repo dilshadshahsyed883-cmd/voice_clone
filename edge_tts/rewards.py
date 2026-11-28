@@ -285,8 +285,7 @@ def dashboard(store,owner):
         wd={r[0]:r[1] for r in db.execute("SELECT status,SUM(amount_minor) FROM reward_withdrawals WHERE account_id=? GROUP BY status",(owner,))}
         clicks=db.execute("SELECT COALESCE(SUM(clicks),0) FROM affiliate_click_days WHERE account_id=?",(owner,)).fetchone()[0]
         return {"referral_code":a[0],"referral_enabled":eligible(db,owner,"referral"),
-                "affiliate":{"status":af["status"],"code":af["code"] if af["status"]=="approved" else None,"clicks":clicks} if af else None,
-                **counts,"wallet":{"available_minor":max(total,0),"deficit_minor":max(-total,0),"pending_minor":pending,
+                "referral":counts["referral"],"affiliate":{**counts["affiliate"],"status":af["status"] if af else None,"code":af["code"] if af and eligible(db,owner,"affiliate") else None,"clicks":clicks},"wallet":{"available_minor":max(total,0),"deficit_minor":max(-total,0),"pending_minor":pending,
                 "reserved_minor":wd.get("pending",0)+wd.get("approved",0),"paid_minor":wd.get("paid",0),"minimum_minor":MIN_WITHDRAWAL},
                 "withdrawals":[{k:r[k] for k in ("id","amount_minor","method","status","created_at","paid_at")} for r in db.execute("SELECT * FROM reward_withdrawals WHERE account_id=? ORDER BY created_at DESC,id DESC LIMIT 100",(owner,))]}
 

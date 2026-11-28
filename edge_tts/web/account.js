@@ -28,9 +28,9 @@ function showLink(id,url){const el=$(id);el.replaceChildren();if(url){const a=do
 async function loadRewards(){const d=await api("account/rewards");
 showLink("ref-link",d.referral_enabled?location.origin+"/account?ref="+encodeURIComponent(d.referral_code):"");
 $("ref-stats").textContent=(d.referral_enabled?"":"Referral program suspended. ")+d.referral.registrations+" verified referrals · "+d.referral.paid_conversions+" paid customers · pending "+rupees(d.referral.pending_minor)+" · approved "+rupees(d.referral.approved_minor);
-const af=d.affiliate;$("affiliate-stats").textContent=(af?af.status+" · "+af.clicks+" link visits":"Not applied")+" · "+d.affiliate.registrations+" verified signups · "+d.affiliate.paid_conversions+" paid customers · pending "+rupees(d.affiliate.pending_minor)+" · approved "+rupees(d.affiliate.approved_minor);
+const af=d.affiliate;$("affiliate-stats").textContent=(af.status?af.status+" · "+af.clicks+" link visits":"Not applied")+" · "+d.affiliate.registrations+" verified signups · "+d.affiliate.paid_conversions+" paid customers · pending "+rupees(d.affiliate.pending_minor)+" · approved "+rupees(d.affiliate.approved_minor);
 showLink("affiliate-link",af&&af.code?location.origin+"/a/"+encodeURIComponent(af.code):"");
-$("affiliate-form").hidden=!!af&&af.status!=="rejected";
+$("affiliate-form").hidden=!!af.status&&af.status!=="rejected";
 const w=d.wallet;$("wallet-stats").textContent="Available "+rupees(w.available_minor)+" · Pending "+rupees(w.pending_minor)+" · Reserved "+rupees(w.reserved_minor)+" · Paid "+rupees(w.paid_minor)+(w.deficit_minor?" · Deficit "+rupees(w.deficit_minor):"");
 $("withdrawals").replaceChildren();for(const item of d.withdrawals){const li=document.createElement("li");li.textContent=item.id+" · "+rupees(item.amount_minor)+" · "+item.method+" · "+item.status;$("withdrawals").append(li)}}
 let withdrawalID=null;
