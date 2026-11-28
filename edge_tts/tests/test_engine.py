@@ -84,6 +84,28 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(calls), 3)
             self.assertFalse((root/"out"/"fail.mp3").exists())
 
+    async def test_adaptive_throttle_reduces_limit(self):
+        class Throttled(Exception):
+            status = 429
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            seen = []
+            attempts = {}
+            async def synth(chunk, voice, rate, pitch, volume, target, stopped):
+                attempts[chunk[0]] = attempts.get(chunk[0], 0) + 1
+                if chunk[0] == "A" and attempts["A"] == 1:
+                    raise Throttled()
+                target.write_bytes(chunk[0].encode())
+            output = await render_job(
+                job_id="adaptive", script=" ".join(x*790+"." for x in "ABCD"),
+                voice="ur-PK-UzmaNeural", cache_dir=root/"cache", output_dir=root/"out",
+                catalog=Catalog(), chunk_size=800, parallel_chunks=4,
+                adaptive_throttle=True, throttle_notice=seen.append,
+                synthesis=synth, merge=merge, verify=verify)
+            self.assertEqual(seen, [2])
+            self.assertEqual(attempts["A"], 2)
+            self.assertEqual(output.read_bytes(), b"A|B|C|D")
+
     async def test_stop_and_invalid_voice(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

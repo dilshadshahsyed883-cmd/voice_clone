@@ -125,6 +125,7 @@ async def render_job(
     stopped: Callable[[], bool] = lambda: False,
     progress: Callable[[int, int], None] = lambda done, total: None,
     synthesis=synthesize_chunk, merge=concat_mp3, verify=verify_mp3,
+    adaptive_throttle: bool = False, throttle_notice: Callable[[int], None] = lambda limit: None,
 ) -> Path:
     """Return verified MP3, in original script order. Exceptions are caller-visible."""
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", job_id):
@@ -149,6 +150,47 @@ async def render_job(
         if stopped():
             raise RenderStopped("Narration stopped")
 
+    # Admission is per synthesis attempt, including retries. Already running
+    # streams finish naturally when the limit falls; new ones wait.
+    stream_limit = parallel_chunks
+    active_streams = 0
+    next_admission = 0.0
+    gate = asyncio.Condition()
+
+    def is_throttled(exc):
+        # aiohttp handshake/client errors expose status; only explicit
+        # throttling responses reduce concurrency, not arbitrary failures.
+        return getattr(exc, "status", None) == 429 or getattr(exc, "status_code", None) == 429
+
+    async def acquire_stream():
+        nonlocal active_streams
+        async with gate:
+            while True:
+                check()
+                delay = next_admission - asyncio.get_running_loop().time()
+                if active_streams < stream_limit and delay <= 0:
+                    active_streams += 1
+                    return
+                if delay > 0:
+                    try:
+                        await asyncio.wait_for(gate.wait(), min(delay, 0.5))
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await gate.wait()
+
+    async def release_stream(exc=None):
+        nonlocal active_streams, stream_limit, next_admission
+        async with gate:
+            active_streams -= 1
+            if adaptive_throttle and exc is not None and is_throttled(exc):
+                new_limit = max(1, stream_limit // 2)
+                if new_limit != stream_limit:
+                    stream_limit = new_limit
+                    throttle_notice(stream_limit)
+                next_admission = max(next_admission, asyncio.get_running_loop().time() + 5.0)
+            gate.notify_all()
+
     async def one(index: int) -> int:
         check()
         target = work / f"{index:05}.mp3"
@@ -161,8 +203,16 @@ async def render_job(
         for attempt in range(MAX_ATTEMPTS):
             check()
             try:
-                await asyncio.wait_for(synthesis(chunks[index], voice, rate, pitch, volume,
-                                                 target, stopped), timeout=SYNTH_TIMEOUT_SECONDS)
+                await acquire_stream()
+                error = None
+                try:
+                    await asyncio.wait_for(synthesis(chunks[index], voice, rate, pitch, volume,
+                                                     target, stopped), timeout=SYNTH_TIMEOUT_SECONDS)
+                except BaseException as exc:
+                    error = exc
+                    raise
+                finally:
+                    await release_stream(error)
                 verify(target)
                 check()
                 return index
