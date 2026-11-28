@@ -18,7 +18,7 @@ from .store import Store, Missing, Conflict, Capacity
 LOG=logging.getLogger("edge_tts")
 WEB=Path(__file__).parent/"web"
 MAX_BODY=256*1024
-DATA_LIMIT=2*1024**3
+DATA_LIMIT=8*1024**3
 JOB_RESERVE=128*1024**2
 CHUNK_BYTES=4*1024**2
 MIN_FREE=512*1024**2

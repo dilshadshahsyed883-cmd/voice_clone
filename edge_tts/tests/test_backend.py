@@ -2,7 +2,7 @@ import tempfile, unittest, uuid, shutil
 from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
-from edge_tts.run import create_app, render_profile, job_reservation, JOB_RESERVE
+from edge_tts.run import create_app, render_profile, job_reservation, JOB_RESERVE, DATA_LIMIT, MIN_FREE
 from edge_tts.core import split_script, PRODUCTION_CHUNK
 from edge_tts.engine import work_signature
 from edge_tts.store import Store
@@ -67,6 +67,10 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/jobs/"+id).status_code,204)
         self.assertFalse(audio.exists())
         self.assertEqual(self.client.get("/api/jobs/"+id).status_code,404)
+    def test_storage_budget(self):
+        self.assertEqual(DATA_LIMIT, 8*1024**3)
+        self.assertEqual(MIN_FREE, 512*1024**2)
+
     def test_production_speed_profile_and_legacy_cache(self):
         script="Alpha. "*2800
         _,id=self.submit(script)
