@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from edge_tts.run import create_app, render_profile, job_reservation, JOB_RESERVE, DATA_LIMIT, MIN_FREE
 from edge_tts.core import split_script, PRODUCTION_CHUNK
 from edge_tts.engine import work_signature
-from edge_tts.store import Store, LEGACY_OWNER, AUDIO_TTL_SECONDS
+from edge_tts.store import Store, LEGACY_OWNER, AUDIO_TTL_SECONDS, Capacity, MAX_ACTIVE, MAX_ACTIVE_PER_OWNER
 from edge_tts.sessions import Sessions, COOKIE_NAME, SESSION_AGE
 
 class Catalog:
@@ -219,7 +219,7 @@ class BackendTests(unittest.TestCase):
                 self.assertIn(jid,Store(root).tombstones())
                 self.assertEqual(client.get("/healthz").status_code,200)
 
-    def test_round_robin_fairness_15_and_3(self):
+    def test_round_robin_fairness_10_and_3(self):
         store=self.app.state.store
         voice={"id":"ur-PK-UzmaNeural","name":"Uzma"}
         a=self.owner
@@ -227,7 +227,7 @@ class BackendTests(unittest.TestCase):
         c=signer.owner(signer.issue())
         def submit(owner,label):
             return store.submit(str(uuid.uuid4()),label,voice,owner=owner)["id"]
-        a_ids=[submit(a,"A"+str(i)) for i in range(15)]
+        a_ids=[submit(a,"A"+str(i)) for i in range(10)]
         first=store.claim()
         self.assertEqual(first["id"],a_ids[0])
         # A cannot claim another job, even if another caller tries.
@@ -267,6 +267,34 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(job["id"],jid)
             store.finish(jid,1)
         self.assertIsNone(store.claim())
+
+    def test_global_and_per_owner_queue_limits(self):
+        self.assertEqual(MAX_ACTIVE,50)
+        self.assertEqual(MAX_ACTIVE_PER_OWNER,10)
+        store=self.app.state.store
+        voice={"id":"ur-PK-UzmaNeural","name":"Uzma"}
+        signer=Sessions(store.session_key)
+        owners=[signer.owner(signer.issue()) for _ in range(6)]
+        def add(owner):
+            return store.submit(str(uuid.uuid4()),"queue",voice,owner=owner)["id"]
+        first=add(owners[0])
+        self.assertEqual(store.claim()["id"],first)
+        for _ in range(9): add(owners[0])
+        with self.assertRaisesRegex(Capacity,"Your queue"):
+            add(owners[0])
+        store.fail(first,"test")
+        add(owners[0])
+        with self.assertRaisesRegex(Capacity,"Your queue"):
+            store.retry(first,owner=owners[0])
+        for owner in owners[1:5]:
+            for _ in range(10): add(owner)
+        self.assertEqual(store.active_count(),50)
+        with self.assertRaisesRegex(Capacity,"Global queue"):
+            add(owners[5])
+        job=store.claim()
+        store.finish(job["id"],1)
+        add(owners[5])
+        self.assertEqual(store.active_count(),50)
 
     def test_storage_budget(self):
         self.assertEqual(DATA_LIMIT, 8*1024**3)

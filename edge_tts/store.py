@@ -7,7 +7,8 @@ from pathlib import Path
 from .core import split_script, PRODUCTION_CHUNK
 
 ACTIVE = ("queued", "processing")
-MAX_ACTIVE = 20
+MAX_ACTIVE = 50
+MAX_ACTIVE_PER_OWNER = 10
 MAX_HISTORY = 200
 AUDIO_TTL_SECONDS = 5 * 60 * 60
 LEGACY_OWNER = 'legacy-private-archive'
@@ -117,6 +118,13 @@ class Store:
                 raise Conflict("Request ID already used")
             return dict(row)
 
+    @staticmethod
+    def _check_queue_capacity(db,owner):
+        if db.execute("SELECT count(*) FROM jobs WHERE owner_id=? AND deleted=0 AND status IN ('queued','processing')",(owner,)).fetchone()[0]>=MAX_ACTIVE_PER_OWNER:
+            raise Capacity("Your queue is full (10 active narrations)")
+        if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]>=MAX_ACTIVE:
+            raise Capacity("Global queue is full (50 active narrations)")
+
     def submit(self, request_id, script, voice, rate=0, pitch=0, volume=0, *, owner):
         request_id=owner+":"+request_id
         with self.tx() as db:
@@ -127,8 +135,7 @@ class Store:
                 return dict(old)
             if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND owner_id<>?",(LEGACY_OWNER,)).fetchone()[0]>=MAX_HISTORY:
                 raise Capacity("History limit reached; delete old narrations")
-            if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]>=MAX_ACTIVE:
-                raise Capacity("Queue is full")
+            self._check_queue_capacity(db,owner)
             id=uuid.uuid4().hex
             title=" ".join(script.split())[:75] or "Narration"
             stamp=now()
@@ -204,8 +211,7 @@ class Store:
             row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
             if not row: raise Missing("Narration not found")
             if row["status"]!="failed": raise Conflict("Only failed jobs can be retried")
-            if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]>=MAX_ACTIVE:
-                raise Capacity("Queue is full")
+            self._check_queue_capacity(db,owner)
             db.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE id=?",(now(),id))
             self._join_turn(db,owner)
 
