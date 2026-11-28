@@ -5,6 +5,14 @@ from pathlib import Path
 
 
 class BrowserActionTests(unittest.TestCase):
+    def test_compact_history_styles(self):
+        css = (Path(__file__).resolve().parents[1] / "web" / "style.css").read_text()
+        self.assertRegex(css, r"\.job\{[^}]*padding:8px 10px;margin-bottom:6px")
+        self.assertRegex(css, r"\.job-info\{display:flex;align-items:center")
+        self.assertRegex(css, r"\.job-title\{[^}]*text-overflow:ellipsis;white-space:nowrap")
+        self.assertRegex(css, r"\.job-meta\{[^}]*min-width:0;max-width:72%")
+        self.assertRegex(css, r"\.job-meta \.status\{flex:none;white-space:nowrap")
+
     def test_voice_gate_and_blank_rename(self):
         source = Path(__file__).resolve().parents[1] / "web" / "app.js"
         script = r"""
@@ -75,6 +83,10 @@ const action=(id,action)=>({target:{closest:()=>({dataset:{id,action}})}});
   assert(!el("generate").classes.has("needs-voice"));
   await el("generate").onclick();await tick();
   assert.equal(calls.filter(c=>c.url==="/api/jobs"&&c.method==="POST").length,1);
+  const history=el("history-list").innerHTML;
+  assert.match(history, /class="job-info"><div class="job-title" title="Original title">Original title<\/div><div class="job-meta"><span class="muted job-voice" title="Voice one">Voice one<\/span><span class="status completed">Completed<\/span>/);
+  for(const actionName of ["play","seek","share","download","restore","rename","delete"])
+    assert(history.includes('data-action="'+actionName+'"'),"Missing history action: "+actionName);
   const rename=()=>el("history-list").onclick(action("job-1","rename"));
   await rename();
   assert.equal(el("new-title").value,"");assert.equal(focused,"new-title");
