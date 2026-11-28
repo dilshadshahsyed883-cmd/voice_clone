@@ -16,7 +16,9 @@ CERT=/etc/letsencrypt/live/edge.scenebuilder.online/fullchain.pem
 KEY=/etc/letsencrypt/live/edge.scenebuilder.online/privkey.pem
 exec 8>/run/lock/edge-tts-web-release.lock
 flock -n 8 || fail 'Edge TTS release/cutover already running'
-[[ "$(readlink -f "$ROOT/current")" == "$ROOT/releases/$SHA" ]] || fail 'Staged SHA mismatch'
+if [[ "$MODE" == activate ]]; then
+  [[ "$(readlink -f "$ROOT/current")" == "$ROOT/releases/$SHA" ]] || fail 'Staged SHA mismatch'
+fi
 nginx -t >/dev/null 2>&1 || fail 'Nginx invalid'
 if [[ "$MODE" == rollback ]]; then
   [[ -f "$MARK" && ! -L "$MARK" && "$(stat -c '%U:%a' "$MARK")" == root:600 ]] || fail 'No managed marker'
@@ -80,7 +82,7 @@ server {
     add_header X-Content-Type-Options nosniff always;
     add_header Strict-Transport-Security "max-age=31536000" always;
     client_max_body_size 256k;
-    proxy_read_timeout 120s;
+    proxy_read_timeout 260s;
     location / {
         proxy_pass http://127.0.0.1:$PORT;
         proxy_set_header Host \$host;

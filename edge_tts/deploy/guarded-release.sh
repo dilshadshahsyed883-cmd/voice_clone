@@ -25,7 +25,7 @@ nginx -t >/dev/null 2>&1 || fail 'Existing Nginx invalid'
 export GIT_TERMINAL_PROMPT=0
 remote_main(){ git ls-remote --exit-code "$REPO" refs/heads/main | awk '{print $1}'; }
 [[ "$(remote_main)" == "$SHA" ]] || fail 'Approved SHA does not match remote main'
-WORK="$(mktemp -d /root/clipcutter-release.XXXXXXXX)"
+WORK="$(mktemp -d /root/edge-tts-release.XXXXXXXX)"
 STAGE=''; OLD=''; PROMOTED=0; DONE=0; WAS_ACTIVE=0
 cleanup(){
   local rc=$?
@@ -122,7 +122,7 @@ fi
 if [[ "$MODE" == stage && "$WAS_ACTIVE" == 1 ]]; then
   fail "Drain Edge jobs and stop only edge-tts-web.service before staging; active upgrade gate pending backend integration"
 fi
-if [[ "$MODE" == stage && -n "$OLD" ]]; then
+if [[ "$MODE" == stage && ( -n "$OLD" || -e "$DATA/jobs.sqlite3" || -L "$DATA/jobs.sqlite3" ) ]]; then
   python3 "$SRC/deploy/release-ready.py" --offline-state "$DATA" || fail "Existing job state not safe for release"
 fi
 echo "PREFLIGHT=PASS SHA=$SHA ARCHIVE_SHA256=$DIGEST"
@@ -145,7 +145,8 @@ chmod -R go-w "$STAGE/.venv"
 (
   cd "$STAGE"
   TESTROOT="$(mktemp -d /tmp/edge-tests.XXXXXXXX)"
-  chmod 0755 "$TESTROOT"
+  chown "$USER_NAME:$(id -gn "$USER_NAME")" "$TESTROOT"
+  chmod 0700 "$TESTROOT"
   trap 'rm -rf -- "$TESTROOT"' EXIT
   runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$TESTROOT" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$STAGE" "$STAGE/.venv/bin/python" -m unittest discover -s "$STAGE/edge_tts/tests" -v
   runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$TESTROOT" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$STAGE" "$STAGE/.venv/bin/python" "$STAGE/edge_tts/deploy/release-ready.py" --source

@@ -1,6 +1,6 @@
 # Edge TTS browser workspace
 
-Static HTML/CSS/JavaScript implementation of the approved UI. No login, no mock voice catalog, no fake completed jobs, and no browser speech synthesis. Serve index.html at / and style.css/app.js under /static/ with a same-origin backend. The engine is already in edge_tts; HTTP routes, job worker and storage must be implemented in the next stage. Until then the UI displays backend unavailable and disables Generate.
+Static HTML/CSS/JavaScript implementation of the approved UI. No login, no mock voice catalog, no fake completed jobs, and no browser speech synthesis. Serve index.html at / and style.css/app.js under /static/ with a same-origin backend. The FastAPI routes, job worker and SQLite storage are implemented in edge_tts/run.py and store.py. If the backend is unavailable, the UI displays an error and disables Generate.
 
 ## API contract for backend integration
 
