@@ -24,10 +24,10 @@ This commit records the project folder and approved scope only; it does not impl
 ## Initial access policy
 User requested direct opening without username/password for now. No login page. Until authentication is added, anyone able to reach the public service may access shared history and submit jobs; keep sensitive scripts out of it. Apply server-side rate limits, request size limits, bounded job concurrency and storage quotas. Do not expose unrelated VPS files or services. No public deployment performed by this documentation change.
 
-## Foundation branch
-The initial runnable web workspace now provides the script editor, voice catalog and filters, speed/pitch/volume, health endpoint, and immediate MP3 generation/playback/download. The full persistent job engine, history, favorites, previews, restart recovery and share links remain pending. No VPS deployment yet. Development uses one worker and a conservative three simultaneous synthesis streams within one request; this is not a validated production concurrency target.
+## Deployed foundation (compatibility snapshot)
+The initial runnable web workspace now provides the script editor, voice catalog and filters, speed/pitch/volume, health endpoint, and immediate MP3 generation/playback/download. The foundation was deployed from commit 6910ccc5344ecfbec1a8cde9b1c65e58bd9282ce and verified via loopback generation and public HTTPS health/UI. Its app.py and index.html are compatibility entrypoints for that deployment, not the advanced application. The separate main implementation uses edge_tts.run and edge_tts/web/; see ENGINE.md, BACKEND.md and deploy/README.md. Its persistent job engine, history, favorites, previews, restart recovery and share links require separate integration and deployment verification. Development uses one worker and a conservative three simultaneous synthesis streams within one request; this is not a validated production concurrency target.
 
-### Local development (Python 3.10+, FFmpeg on PATH)
+### Foundation-only local development (Python 3.10+, FFmpeg on PATH)
 ```sh
 cd edge_tts
 python -m venv .venv
