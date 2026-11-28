@@ -1,6 +1,6 @@
 """SQLite persistence for a single isolated Edge TTS service."""
 from __future__ import annotations
-import json, math, sqlite3, uuid
+import json, math, sqlite3, uuid, secrets
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,6 +9,7 @@ from .core import split_script, PRODUCTION_CHUNK
 ACTIVE = ("queued", "processing")
 MAX_ACTIVE = 20
 MAX_HISTORY = 200
+LEGACY_OWNER = 'legacy-private-archive'
 DEFAULT_PREFS = {"voice_id":"", "favorites":[], "filters":{"gender":"","language":"","country":""}, "only_favorites":False,"rate":0,"pitch":0,"volume":0}
 
 class Conflict(Exception): pass
@@ -26,7 +27,7 @@ class Store:
             raise RuntimeError("Unsafe database path")
         with self.tx() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise RuntimeError("Unsupported Edge database schema")
             db.execute("""CREATE TABLE IF NOT EXISTS jobs(
                 id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
@@ -44,7 +45,25 @@ class Store:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
             db.execute("CREATE INDEX IF NOT EXISTS job_queue ON jobs(deleted,status,created_at)")
             db.execute("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
-            db.execute("PRAGMA user_version=1")
+            if version < 2:
+                # No way to prove ownership of previously public records.
+                if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]:
+                    raise RuntimeError("Drain legacy jobs before private workspace migration")
+                if "owner_id" not in columns:
+                    db.execute("ALTER TABLE jobs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'legacy-private-archive'")
+                db.execute("UPDATE jobs SET share_token=NULL WHERE owner_id=?", (LEGACY_OWNER,))
+            elif "owner_id" not in columns:
+                raise RuntimeError("Private workspace schema incomplete")
+            db.execute("CREATE INDEX IF NOT EXISTS job_owner ON jobs(owner_id,deleted,created_at)")
+            db.execute("CREATE TABLE IF NOT EXISTS workspace_preferences(owner_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS session_signing(id INTEGER PRIMARY KEY CHECK(id=1), secret BLOB NOT NULL)")
+            if version < 2:
+                db.execute("INSERT OR IGNORE INTO session_signing VALUES(1,?)",(secrets.token_bytes(32),))
+            key=db.execute("SELECT secret FROM session_signing WHERE id=1").fetchone()
+            if key is None or not isinstance(key[0],bytes) or len(key[0])!=32:
+                raise RuntimeError("Private workspace signing key missing")
+            self.session_key=key[0]
+            db.execute("PRAGMA user_version=2")
 
     @contextmanager
     def tx(self):
@@ -65,53 +84,55 @@ class Store:
     @staticmethod
     def public(row, detail=False):
         result=dict(row)
-        for key in ("request_id","share_token","deleted","deleted_at","updated_at"):
+        for key in ("request_id","share_token","deleted","deleted_at","updated_at","owner_id"):
             result.pop(key,None)
         if not detail: result.pop("script",None)
         return result
 
     def recover(self):
         with self.tx() as db:
-            db.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE deleted=0 AND status='processing'",(now(),))
+            db.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE deleted=0 AND owner_id<>? AND status='processing'",(now(),LEGACY_OWNER))
 
-    def get(self, id):
+    def get(self, id, *, owner):
         with self.tx() as db:
-            row=db.execute("SELECT * FROM jobs WHERE id=? AND deleted=0",(id,)).fetchone()
+            row=db.execute("SELECT * FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
             if row is None: raise Missing("Narration not found")
             return dict(row)
 
-    def existing(self, request_id, script, voice_id, rate=0, pitch=0, volume=0):
+    def existing(self, request_id, script, voice_id, rate=0, pitch=0, volume=0, *, owner):
+        request_id=owner+":"+request_id
         with self.tx() as db:
-            row=db.execute("SELECT * FROM jobs WHERE request_id=?",(request_id,)).fetchone()
+            row=db.execute("SELECT * FROM jobs WHERE request_id=? AND owner_id=?",(request_id,owner)).fetchone()
             if row is None: return None
             if row["script"]!=script or row["voice_id"]!=voice_id or (row["rate"],row["pitch"],row["volume"])!=(rate,pitch,volume) or row["deleted"]:
                 raise Conflict("Request ID already used")
             return dict(row)
 
-    def submit(self, request_id, script, voice, rate=0, pitch=0, volume=0):
+    def submit(self, request_id, script, voice, rate=0, pitch=0, volume=0, *, owner):
+        request_id=owner+":"+request_id
         with self.tx() as db:
-            old=db.execute("SELECT * FROM jobs WHERE request_id=?",(request_id,)).fetchone()
+            old=db.execute("SELECT * FROM jobs WHERE request_id=? AND owner_id=?",(request_id,owner)).fetchone()
             if old:
                 if old["script"]!=script or old["voice_id"]!=voice["id"] or (old["rate"],old["pitch"],old["volume"])!=(rate,pitch,volume) or old["deleted"]:
                     raise Conflict("Request ID already used")
                 return dict(old)
-            if db.execute("SELECT count(*) FROM jobs WHERE deleted=0").fetchone()[0]>=MAX_HISTORY:
+            if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND owner_id<>?",(LEGACY_OWNER,)).fetchone()[0]>=MAX_HISTORY:
                 raise Capacity("History limit reached; delete old narrations")
             if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]>=MAX_ACTIVE:
                 raise Capacity("Queue is full")
             id=uuid.uuid4().hex
             title=" ".join(script.split())[:75] or "Narration"
             stamp=now()
-            db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks,rate,pitch,volume)
-                          VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?)""",
-                       (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK)),rate,pitch,volume))
+            db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks,rate,pitch,volume,owner_id)
+                          VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
+                       (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK)),rate,pitch,volume,owner))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone())
 
-    def list(self,page,size):
+    def list(self,page,size,*,owner):
         with self.tx() as db:
-            total=db.execute("SELECT count(*) FROM jobs WHERE deleted=0").fetchone()[0]
+            total=db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND owner_id=?",(owner,)).fetchone()[0]
             pages=max(1,math.ceil(total/size)); page=max(1,min(page,pages))
-            rows=db.execute("SELECT * FROM jobs WHERE deleted=0 ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",(size,(page-1)*size)).fetchall()
+            rows=db.execute("SELECT * FROM jobs WHERE deleted=0 AND owner_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",(owner,size,(page-1)*size)).fetchall()
             return {"items":[self.public(r) for r in rows],"page":page,"pages":pages}
 
     def active_count(self):
@@ -124,7 +145,7 @@ class Store:
 
     def claim(self):
         with self.tx() as db:
-            row=db.execute("SELECT * FROM jobs WHERE deleted=0 AND status='queued' ORDER BY created_at,id LIMIT 1").fetchone()
+            row=db.execute("SELECT * FROM jobs WHERE deleted=0 AND owner_id<>? AND status='queued' ORDER BY created_at,id LIMIT 1",(LEGACY_OWNER,)).fetchone()
             if row:
                 db.execute("UPDATE jobs SET status='processing',error='',updated_at=? WHERE id=?",(now(),row["id"]))
                 return dict(row)
@@ -142,29 +163,29 @@ class Store:
         with self.tx() as db:
             db.execute("UPDATE jobs SET status='failed',error=?,updated_at=? WHERE id=? AND status='processing'",(message[:500],now(),id))
 
-    def retry(self,id):
+    def retry(self,id,*,owner):
         with self.tx() as db:
-            row=db.execute("SELECT status FROM jobs WHERE id=? AND deleted=0",(id,)).fetchone()
+            row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
             if not row: raise Missing("Narration not found")
             if row["status"]!="failed": raise Conflict("Only failed jobs can be retried")
             if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]>=MAX_ACTIVE:
                 raise Capacity("Queue is full")
             db.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE id=?",(now(),id))
 
-    def rename(self,id,title):
+    def rename(self,id,title,*,owner):
         with self.tx() as db:
-            row=db.execute("SELECT status FROM jobs WHERE id=? AND deleted=0",(id,)).fetchone()
+            row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
             if not row: raise Missing("Narration not found")
             if row["status"]!="completed": raise Conflict("Only completed jobs can be renamed")
             db.execute("UPDATE jobs SET title=?,updated_at=? WHERE id=?",(title,now(),id))
 
-    def delete(self,ids):
+    def delete(self,ids,*,owner):
         with self.tx() as db:
             for id in ids:
-                row=db.execute("SELECT status FROM jobs WHERE id=? AND deleted=0",(id,)).fetchone()
+                row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
                 if not row: raise Missing("Narration not found")
                 if row["status"] in ACTIVE: raise Conflict("Active jobs cannot be deleted")
-            db.executemany("UPDATE jobs SET deleted=1,deleted_at=?,share_token=NULL,script='',title='',error='' WHERE id=?",[(now(),id) for id in ids])
+            db.executemany("UPDATE jobs SET deleted=1,deleted_at=?,share_token=NULL,script='',title='',error='' WHERE id=? AND owner_id=?",[(now(),id,owner) for id in ids])
 
     def tombstones(self):
         with self.tx() as db:
@@ -174,26 +195,26 @@ class Store:
         with self.tx() as db:
             db.execute("DELETE FROM jobs WHERE id=? AND deleted=1 AND deleted_at < strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-7 days')",(id,))
 
-    def share(self,id,token=None):
+    def share(self,id,token=None,*,owner):
         with self.tx() as db:
-            row=db.execute("SELECT status,share_token FROM jobs WHERE id=? AND deleted=0",(id,)).fetchone()
+            row=db.execute("SELECT status,share_token FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
             if not row: raise Missing("Narration not found")
             if row["status"]!="completed": raise Conflict("Audio not completed")
             value=(row["share_token"] or token) if token else None
-            db.execute("UPDATE jobs SET share_token=? WHERE id=?",(value,id))
+            db.execute("UPDATE jobs SET share_token=? WHERE id=? AND owner_id=?",(value,id,owner))
             return value
 
     def shared(self,token):
         with self.tx() as db:
-            row=db.execute("SELECT * FROM jobs WHERE share_token=? AND deleted=0 AND status='completed'",(token,)).fetchone()
+            row=db.execute("SELECT * FROM jobs WHERE share_token=? AND owner_id<>? AND deleted=0 AND status='completed'",(token,LEGACY_OWNER)).fetchone()
             if not row: raise Missing("Share link not found")
             return dict(row)
 
-    def preferences(self):
+    def preferences(self,*,owner):
         with self.tx() as db:
-            row=db.execute("SELECT payload FROM preferences WHERE id=1").fetchone()
+            row=db.execute("SELECT payload FROM workspace_preferences WHERE owner_id=?",(owner,)).fetchone()
             return {**json.loads(json.dumps(DEFAULT_PREFS)), **(json.loads(row[0]) if row else {})}
 
-    def save_preferences(self,data):
+    def save_preferences(self,data,*,owner):
         with self.tx() as db:
-            db.execute("INSERT INTO preferences VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",(json.dumps(data,ensure_ascii=False),))
+            db.execute("INSERT INTO workspace_preferences VALUES(?,?) ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload",(owner,json.dumps(data,ensure_ascii=False)))

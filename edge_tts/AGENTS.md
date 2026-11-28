@@ -15,7 +15,7 @@ Scope: edge_tts/ in voice_clone. Approved by owner on 2026-11-28. This guidance 
 - Deploy only a reviewed, exact main SHA via the guarded manual VPS procedure in deploy/README.md. No moving branch labels in a release.
 - Target edge.scenebuilder.online, independent service edge-tts-web.service and loopback port 18875 subject to host audit. Preserve Concat, ClipCutter and other VPS services.
 - Maintain independent release directories, current symlink, persistent state and SQLite backup. Stage, test and check health before separate guarded Nginx/TLS activation. Preserve rollback compatibility; do not overwrite active data or other sites.
-- V1 opens directly without username/password. Enforce request, rate, queue, storage and same-origin safeguards. Treat history as public/shared; keep sensitive material out.
+- V1 opens directly without username/password, using a 365-day Secure/HttpOnly signed anonymous workspace cookie. Enforce backend ownership on every private job/settings endpoint, fail closed on invalid sessions, and preserve public access only for explicit share links. Legacy shared records are never assigned to visitors. No rollback to pre-isolation binaries with private data. Enforce request, rate, queue, storage and same-origin safeguards.
 - SQLite, audio, temporary caches, credentials and live state belong on the VPS, not GitHub. Never commit live user data.
 - No claim of production readiness based only on offline CI; verify actual Edge synthesis and browser behavior.
 

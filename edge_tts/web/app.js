@@ -253,5 +253,11 @@
   function applyTheme(theme){document.documentElement.dataset.theme=theme;$("theme").textContent=theme==="dark"?"☀":"☾";}
   try{applyTheme(localStorage.getItem("edge-theme")||"light");}catch(_){applyTheme("light");}
   $("theme").onclick=()=>{const next=document.documentElement.dataset.theme==="dark"?"light":"dark";applyTheme(next);try{localStorage.setItem("edge-theme",next);}catch(_){}};
-  showControls();updateEditor();Promise.allSettled([loadPrefs(),loadCatalog()]);
+  showControls();updateEditor();
+  // Obtain the secure cookie before making any private API requests.
+  api("/session").then(()=>Promise.allSettled([loadPrefs(),loadCatalog()])).catch(e=>{
+    state.prefsReady=false;showControls();updateEditor();connection("Workspace unavailable");
+    $("settings-error").textContent="Workspace unavailable. Reload to retry: "+errorMessage(e);
+    $("settings-error").hidden=false;
+  });
 })();

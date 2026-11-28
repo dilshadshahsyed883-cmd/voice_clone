@@ -14,6 +14,7 @@ from .catalog import VoiceCatalog
 from .core import validate_script, split_script, MAX_CHUNK, PRODUCTION_CHUNK, PRODUCTION_STREAMS
 from .engine import render_job, generate_preview, verify_mp3, RenderStopped, work_signature
 from .store import Store, Missing, Conflict, Capacity
+from .sessions import Sessions, COOKIE_NAME, SESSION_AGE
 
 LOG=logging.getLogger("edge_tts")
 WEB=Path(__file__).parent/"web"
@@ -96,6 +97,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     wake=asyncio.Event(); stop=asyncio.Event(); upstream=asyncio.Lock(); admission=asyncio.Lock()
     write_events=deque(); preview_events=deque(); zip_busy=False
     store=None
+    sessions=None
 
     def safe_dirs():
         for p in (root,out,cache,previews):
@@ -160,14 +162,14 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
 
     @asynccontextmanager
     async def lifespan(app):
-        nonlocal store
+        nonlocal store,sessions
         safe_dirs(); lockpath=root/"service.lock"
         if lockpath.is_symlink(): raise RuntimeError("Unsafe service lock")
         fd=os.open(lockpath,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         task=None
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            store=Store(root); store.recover()
+            store=Store(root); sessions=Sessions(store.session_key); store.recover()
             for id in store.tombstones():
                 try:
                     clean(id)
@@ -215,6 +217,12 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
                 return JSONResponse({"detail":"JSON required"},415)
             try: rate(write_events,60)
             except HTTPException as e: return JSONResponse({"detail":e.detail},e.status_code)
+        path=request.url.path
+        if path=="/api/preferences" or path.startswith("/api/preferences/") or path=="/api/jobs" or path.startswith("/api/jobs/"):
+            owner=sessions.owner(request.cookies.get(COOKIE_NAME)) if sessions else None
+            if owner is None:
+                return JSONResponse({"detail":"Workspace session required; reload the page"},401,headers={"Cache-Control":"no-store"})
+            request.state.owner=owner
         response=await call_next(request)
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["Referrer-Policy"]="no-referrer"
@@ -262,32 +270,40 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             except Exception: raise HTTPException(503,"Voice sample unavailable")
         return FileResponse(target,media_type="audio/mpeg")
 
+    @app.get("/api/session")
+    async def workspace_session(request:Request):
+        if sessions is None: raise HTTPException(503,"Workspace not ready")
+        response=JSONResponse({"ok":True})
+        if sessions.owner(request.cookies.get(COOKIE_NAME)) is None:
+            response.set_cookie(COOKIE_NAME,sessions.issue(),max_age=SESSION_AGE,httponly=True,secure=True,samesite="lax",path="/")
+        return response
+
     @app.get("/api/preferences")
-    async def prefs(): return store.preferences()
+    async def prefs(request:Request): return store.preferences(owner=request.state.owner)
     @app.put("/api/preferences")
-    async def put_prefs(body:Prefs):
+    async def put_prefs(body:Prefs,request:Request):
         if body.voice_id: await require_voice(body.voice_id)
         if any(not VOICE_RE.fullmatch(x) for x in body.favorites): raise HTTPException(422,"Invalid favorite ID")
         data=body.model_dump();data["favorites"]=list(dict.fromkeys(data["favorites"]))
-        store.save_preferences(data);return data
+        store.save_preferences(data,owner=request.state.owner);return data
 
     @app.post("/api/jobs",status_code=202)
-    async def submit(body:JobIn):
+    async def submit(body:JobIn,request:Request):
         try: script=validate_script(body.script)
         except ValueError as e: raise HTTPException(422,str(e))
         request_id=str(body.request_id)
-        old=store.existing(request_id,script,body.voice_id,body.rate,body.pitch,body.volume)
+        old=store.existing(request_id,script,body.voice_id,body.rate,body.pitch,body.volume,owner=request.state.owner)
         if old: return {"id":old["id"],"status":old["status"]}
         voice=await require_voice(body.voice_id)
         async with admission:
-            old=store.existing(request_id,script,body.voice_id,body.rate,body.pitch,body.volume)
+            old=store.existing(request_id,script,body.voice_id,body.rate,body.pitch,body.volume,owner=request.state.owner)
             if old: return {"id":old["id"],"status":old["status"]}
-            capacity(script);job=store.submit(request_id,script,voice,body.rate,body.pitch,body.volume)
+            capacity(script);job=store.submit(request_id,script,voice,body.rate,body.pitch,body.volume,owner=request.state.owner)
         wake.set();return {"id":job["id"],"status":job["status"]}
 
     @app.get("/api/jobs")
-    async def jobs(page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=20)):
-        return store.list(page,page_size)
+    async def jobs(request:Request,page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=20)):
+        return store.list(page,page_size,owner=request.state.owner)
 
     def chosen(body):
         if len(set(body.ids))!=len(body.ids): raise HTTPException(422,"Duplicate narration IDs")
@@ -299,21 +315,21 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         if path.is_symlink() or not path.is_file(): raise Missing("Audio file unavailable")
         return path
 
-    def delete_ids(ids):
-        store.delete(ids)
+    def delete_ids(ids,owner):
+        store.delete(ids,owner=owner)
         for id in ids:
             try: clean(id)
             except OSError: LOG.warning("Pending file cleanup for %s",id)
 
     @app.post("/api/jobs/bulk-delete",status_code=204)
-    async def bulk_delete(body:Selection):
-        delete_ids(chosen(body));return Response(status_code=204)
+    async def bulk_delete(body:Selection,request:Request):
+        delete_ids(chosen(body),request.state.owner);return Response(status_code=204)
 
     @app.post("/api/jobs/bulk-download")
-    async def bulk_download(body:Selection):
+    async def bulk_download(body:Selection,request:Request):
         nonlocal zip_busy
         if zip_busy: raise HTTPException(429,"Another ZIP download is active")
-        entries=[(store.get(id),None) for id in chosen(body)]
+        entries=[(store.get(id,owner=request.state.owner),None) for id in chosen(body)]
         entries=[(j,media(j)) for j,_ in entries]
         size=sum(p.stat().st_size for _,p in entries)
         if size>ZIP_LIMIT: raise HTTPException(413,"ZIP limit is 64 MiB")
@@ -337,34 +353,34 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             raise
 
     @app.get("/api/jobs/{id}")
-    async def get_job(id:str): return store.public(store.get(safe_id(id)),detail=True)
+    async def get_job(id:str,request:Request): return store.public(store.get(safe_id(id),owner=request.state.owner),detail=True)
     @app.patch("/api/jobs/{id}",status_code=204)
-    async def rename(id:str,body:Rename):
+    async def rename(id:str,body:Rename,request:Request):
         title=body.title.strip()
         if not title: raise HTTPException(422,"Enter a name")
-        store.rename(safe_id(id),title);return Response(status_code=204)
+        store.rename(safe_id(id),title,owner=request.state.owner);return Response(status_code=204)
     @app.delete("/api/jobs/{id}",status_code=204)
-    async def delete(id:str):
-        delete_ids([safe_id(id)]);return Response(status_code=204)
+    async def delete(id:str,request:Request):
+        delete_ids([safe_id(id)],request.state.owner);return Response(status_code=204)
     @app.post("/api/jobs/{id}/retry",status_code=202)
-    async def retry(id:str):
+    async def retry(id:str,request:Request):
         safe_id(id)
         async with admission:
-            job=store.get(id)
-            capacity(job["script"]);store.retry(id)
+            job=store.get(id,owner=request.state.owner)
+            capacity(job["script"]);store.retry(id,owner=request.state.owner)
         wake.set();return {"id":id,"status":"queued"}
     @app.get("/api/jobs/{id}/audio")
-    async def audio(id:str):
-        j=store.get(safe_id(id));return FileResponse(media(j),media_type="audio/mpeg")
+    async def audio(id:str,request:Request):
+        j=store.get(safe_id(id),owner=request.state.owner);return FileResponse(media(j),media_type="audio/mpeg")
     @app.get("/api/jobs/{id}/download")
-    async def download(id:str):
-        j=store.get(safe_id(id));return FileResponse(media(j),media_type="audio/mpeg",filename=name_for(j["title"],id))
+    async def download(id:str,request:Request):
+        j=store.get(safe_id(id),owner=request.state.owner);return FileResponse(media(j),media_type="audio/mpeg",filename=name_for(j["title"],id))
     @app.post("/api/jobs/{id}/share")
-    async def share(id:str):
-        token=store.share(safe_id(id),secrets.token_urlsafe(32));return {"url":origin.rstrip("/")+"/s/"+token}
+    async def share(id:str,request:Request):
+        token=store.share(safe_id(id),secrets.token_urlsafe(32),owner=request.state.owner);return {"url":origin.rstrip("/")+"/s/"+token}
     @app.delete("/api/jobs/{id}/share",status_code=204)
-    async def unshare(id:str):
-        store.share(safe_id(id));return Response(status_code=204)
+    async def unshare(id:str,request:Request):
+        store.share(safe_id(id),owner=request.state.owner);return Response(status_code=204)
     @app.get("/s/{token}")
     async def shared(token:str):
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}",token): raise Missing("Share link not found")

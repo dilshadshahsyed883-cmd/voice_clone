@@ -32,6 +32,15 @@ cleanup(){
   trap - EXIT
   if (( PROMOTED == 1 && DONE == 0 )); then
     if [[ -n "$OLD" && -d "$OLD" ]]; then
+      # v2 private data must never be served by a pre-isolation binary.
+      if [[ -f "$DATA/jobs.sqlite3" ]] && python3 -c 'import sqlite3,sys; db=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True); sys.exit(0 if db.execute("PRAGMA user_version").fetchone()[0]>=2 else 1)' "$DATA/jobs.sqlite3"; then
+        if [[ ! -f "$OLD/edge_tts/sessions.py" ]]; then
+          systemctl stop edge-tts-web.service || true
+          echo 'PRIVATE_SCHEMA_ROLLBACK_BLOCKED_SERVICE_STOPPED' >&2
+          rm -rf -- "$WORK"
+          exit "$rc"
+        fi
+      fi
       if ln -s "$OLD" "$ROOT/.rollback-$SHA" && mv -Tf "$ROOT/.rollback-$SHA" "$ROOT/current"; then
         if (( WAS_ACTIVE == 1 )); then systemctl restart edge-tts-web.service || echo 'ROLLBACK_SERVICE_FAILED' >&2
         else systemctl stop edge-tts-web.service || echo 'ROLLBACK_STOP_FAILED' >&2; fi
@@ -185,9 +194,18 @@ for ((i=0;i<25;i++)); do
 done
 curl -fsS --max-time 5 "$BASE/healthz" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)=={"ok":True,"service":"edge-tts-web"} else 1)'
 [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BASE/")" == 200 ]] || fail 'Direct workspace unavailable'
-for p in /static/app.js /static/style.css /api/preferences /api/jobs; do
+for p in /static/app.js /static/style.css; do
   [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BASE$p")" == 200 ]] || fail "Workspace route failed: $p"
 done
+# Local HTTP cannot accept a Secure browser cookie. Acquire a signed cookie
+# explicitly for this loopback probe; never relax Secure in the application.
+COOKIE="$(curl -fsS --max-time 5 -D - -o /dev/null "$BASE/api/session" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-edge_session=[^;]*\).*/\1/p')"
+[[ "$COOKIE" =~ ^__Host-edge_session=[a-f0-9.]+$ ]] || fail 'Session cookie missing'
+for p in /api/preferences /api/jobs; do
+  [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BASE$p")" == 401 ]] || fail "Private route exposed: $p"
+  [[ "$(curl -sS --max-time 5 -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' "$BASE$p")" == 200 ]] || fail "Private route failed: $p"
+done
+unset COOKIE
 systemctl is-active --quiet edge-tts-web.service
 DONE=1
 echo "STAGED_SHA=$SHA BACKUP=$BACKUP PUBLIC_NGINX=UNCHANGED"

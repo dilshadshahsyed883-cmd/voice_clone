@@ -10,7 +10,7 @@ def offline(root):
     if not path.exists(): raise SystemExit("Existing release database missing")
     if path.is_symlink() or not path.is_file(): raise SystemExit("Unsafe database")
     with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0]!=1: raise SystemExit("Unsupported schema; review migration")
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (1,2): raise SystemExit("Unsupported schema; review migration")
         if db.execute("PRAGMA quick_check").fetchone()[0]!="ok": raise SystemExit("Database integrity failed")
         if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]:
             raise SystemExit("Drain Edge jobs first")

@@ -5,7 +5,8 @@ from fastapi.testclient import TestClient
 from edge_tts.run import create_app, render_profile, job_reservation, JOB_RESERVE, DATA_LIMIT, MIN_FREE
 from edge_tts.core import split_script, PRODUCTION_CHUNK
 from edge_tts.engine import work_signature
-from edge_tts.store import Store
+from edge_tts.store import Store, LEGACY_OWNER
+from edge_tts.sessions import Sessions, COOKIE_NAME, SESSION_AGE
 
 class Catalog:
     async def list(self):
@@ -22,8 +23,11 @@ class BackendTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.root=Path(self.temp.name)
         self.app=create_app(self.root,catalog=Catalog(),start_worker=False)
-        self.client=TestClient(self.app)
+        self.client=TestClient(self.app,base_url="https://testserver")
         self.client.__enter__()
+        self.client.get("/api/session").raise_for_status()
+        self.owner=Sessions(self.app.state.store.session_key).owner(self.client.cookies.get(COOKIE_NAME))
+        self.assertIsNotNone(self.owner)
     def tearDown(self):
         self.client.__exit__(None,None,None);self.temp.cleanup()
     def submit(self,script="Hello"):
@@ -50,7 +54,7 @@ class BackendTests(unittest.TestCase):
         store.fail(id,"test")
         self.assertEqual(self.client.post("/api/jobs/"+id+"/retry").status_code,202)
         store.claim();store.recover()
-        self.assertEqual(store.get(id)["status"],"queued")
+        self.assertEqual(store.get(id,owner=self.owner)["status"],"queued")
     def test_completed_download_share_delete(self):
         _,id=self.submit()
         store=self.app.state.store;store.claim();store.finish(id,1)
@@ -78,7 +82,7 @@ class BackendTests(unittest.TestCase):
         for key,value in (("rate",51),("pitch",-101),("volume",51),("rate",1.5)):
             self.assertEqual(self.client.post("/api/jobs",json={**body,key:value}).status_code,422)
         self.assertEqual(self.client.put("/api/preferences",json=settings).status_code,200)
-        self.assertEqual({k:Store(self.root).preferences()[k] for k in settings},settings)
+        self.assertEqual({k:Store(self.root).preferences(owner=self.owner)[k] for k in settings},settings)
         store=self.app.state.store;store.claim();store.fail(jid,"retry")
         self.assertEqual(self.client.post("/api/jobs/"+jid+"/retry").status_code,202)
         job=store.claim()
@@ -93,12 +97,72 @@ class BackendTests(unittest.TestCase):
             root=Path(temp)
             with sqlite3.connect(self.app.state.store.path) as src, sqlite3.connect(root/"jobs.sqlite3") as dst:
                 src.backup(dst)
-                for column in ("rate","pitch","volume"):
+                dst.execute("UPDATE jobs SET status='completed',share_token='legacy-share'")
+                dst.execute("DROP INDEX job_owner")
+                for column in ("rate","pitch","volume","owner_id"):
                     dst.execute("ALTER TABLE jobs DROP COLUMN "+column)
+                dst.execute("DROP TABLE session_signing")
+                dst.execute("DROP TABLE workspace_preferences")
+                dst.execute("PRAGMA user_version=1")
                 dst.commit()
-            migrated=Store(root).get(jid)
-            self.assertEqual(migrated["script"],"Hello")
-            self.assertEqual([migrated[k] for k in ("rate","pitch","volume")],[0,0,0])
+            migrated=Store(root)
+            old=migrated.get(jid,owner=LEGACY_OWNER)
+            self.assertEqual(old["script"],"Hello")
+            self.assertEqual([old[k] for k in ("rate","pitch","volume")],[0,0,0])
+            self.assertIsNone(old["share_token"])
+            self.assertEqual(migrated.list(1,20,owner=self.owner)["items"],[])
+
+    def test_two_browser_isolation_and_intentional_share(self):
+        # The second client uses the same ASGI app and a different cookie jar.
+        b=TestClient(self.app,base_url="https://testserver")
+        try:
+            self.assertEqual(b.get("/api/jobs").status_code,401)
+            self.assertEqual(b.get("/api/preferences").status_code,401)
+            issued=b.get("/api/session")
+            cookie=issued.headers["set-cookie"].lower()
+            for flag in ("__host-edge_session=","secure","httponly","samesite=lax","path=/","max-age=31536000"):
+                self.assertIn(flag,cookie)
+            self.assertNotIn("domain=",cookie)
+            self.assertNotEqual(b.cookies.get(COOKIE_NAME),self.client.cookies.get(COOKIE_NAME))
+            self.assertEqual(b.get("/api/session").headers.get("set-cookie"),None)
+            body,jid=self.submit("private A")
+            self.client.put("/api/preferences",json={"rate":20,"favorites":["ur-PK-UzmaNeural"]}).raise_for_status()
+            self.assertEqual(b.get("/api/preferences").json()["rate"],0)
+            b.put("/api/preferences",json={"pitch":15}).raise_for_status()
+            self.assertEqual(self.client.get("/api/preferences").json()["pitch"],0)
+            self.assertEqual(b.get("/api/jobs").json()["items"],[])
+            self.assertEqual(b.post("/api/jobs",json=body).status_code,202)
+            bid=b.get("/api/jobs").json()["items"][0]["id"]
+            self.assertNotEqual(jid,bid)
+            store=self.app.state.store
+            with store.tx() as db:
+                db.execute("UPDATE jobs SET status='completed' WHERE id=?",(jid,))
+            audio=self.root/"audio"/(jid+".mp3");audio.write_bytes(b"test audio")
+            for path in ("","/audio","/download"):
+                self.assertEqual(b.get("/api/jobs/"+jid+path).status_code,404)
+            for method,path,payload in (("PATCH","",{"title":"stolen"}),("DELETE","",None),("POST","/retry",None),("POST","/share",None),("DELETE","/share",None)):
+                response=b.request(method,"/api/jobs/"+jid+path,**({"json":payload} if payload else {}))
+                self.assertEqual(response.status_code,404,response.text)
+            self.assertEqual(b.post("/api/jobs/bulk-download",json={"ids":[jid]}).status_code,404)
+            self.assertEqual(b.post("/api/jobs/bulk-delete",json={"ids":[jid,bid]}).status_code,404)
+            self.assertTrue(audio.is_file())
+            share=self.client.post("/api/jobs/"+jid+"/share").json()["url"].rsplit("/",1)[-1]
+            self.assertEqual(b.get("/s/"+share).status_code,200)
+            self.client.delete("/api/jobs/"+jid+"/share").raise_for_status()
+            self.assertEqual(b.get("/s/"+share).status_code,404)
+            self.assertNotIn("owner_id",self.client.get("/api/jobs/"+jid).json())
+            # Signing key and valid owner survive process/database reopening.
+            self.assertEqual(Sessions(Store(self.root).session_key).owner(self.client.cookies.get(COOKIE_NAME)),self.owner)
+        finally:
+            b.close()
+
+    def test_session_expiry_and_tampering(self):
+        signer=Sessions(self.app.state.store.session_key)
+        token=signer.issue(now=1000)
+        self.assertIsNotNone(signer.owner(token,now=1000))
+        self.assertIsNone(signer.owner(token,now=1000+SESSION_AGE))
+        tampered=token[:-1]+("0" if token[-1]!="0" else "1")
+        self.assertIsNone(signer.owner(tampered,now=1000))
 
     def test_storage_budget(self):
         self.assertEqual(DATA_LIMIT, 8*1024**3)
@@ -107,7 +171,7 @@ class BackendTests(unittest.TestCase):
     def test_production_speed_profile_and_legacy_cache(self):
         script="Alpha. "*2800
         _,id=self.submit(script)
-        job=self.app.state.store.get(id)
+        job=self.app.state.store.get(id,owner=self.owner)
         self.assertEqual(job["total_chunks"],len(split_script(script,1500)))
         self.assertEqual(render_profile(job,self.root/"cache"),(1500,15))
         legacy=self.root/"cache"/(id+"-"+work_signature(script.strip(),job["voice_id"],0,0,0,2600))
@@ -119,7 +183,7 @@ class BackendTests(unittest.TestCase):
     def test_preferences_and_capacity(self):
         payload={"voice_id":"ur-PK-UzmaNeural","favorites":["ur-PK-UzmaNeural"],"filters":{"gender":"Female","language":"Urdu","country":"Pakistan"},"only_favorites":True}
         self.assertEqual(self.client.put("/api/preferences",json=payload).status_code,200)
-        self.assertEqual(Store(self.root).preferences(),{**payload,"rate":0,"pitch":0,"volume":0})
+        self.assertEqual(Store(self.root).preferences(owner=self.owner),{**payload,"rate":0,"pitch":0,"volume":0})
         # Use database capacity independently of host free space.
         from unittest.mock import patch
         with patch("edge_tts.store.MAX_ACTIVE",1):

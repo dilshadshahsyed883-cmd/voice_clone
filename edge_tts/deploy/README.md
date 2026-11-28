@@ -29,3 +29,6 @@ The backend and web API are now present. deploy/release-ready.py provides --sour
 5. Verify real live Edge synthesis, playback/download, browser refresh, history, public limits, TLS, health, and other sites. Public history is shared because user requested no username/password. Never store sensitive scripts. No production promotion until all gates pass.
 
 Source tests must pass on the exact approved main SHA. Host scripts remain unexecuted on the production VPS. Live Edge synthesis, disk quota, ingress protections and browser acceptance are separate gates. Keep existing GPU image contract unchanged.
+
+## Private workspace migration
+Schema v2 isolates browser workspaces. Drain all jobs, retain pre-migration backup, and review/install the exact new guarded helper (helper file changes deliberately; compare before replacing). The helper probes unauthenticated 401 and authenticated loopback 200 for private routes. HTTPS browser smoke tests must use two independent cookie jars; neither can retrieve the other's records; an explicit share link is the only public audio exception. Do not revert to a pre-session release after v2 exists. Failure after migration must leave the service closed until a privacy-compatible fix is staged. No automatic deletion of existing audio; manually delete existing shared history before migration if desired. No recovery feature.
