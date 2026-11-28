@@ -223,6 +223,20 @@ class Accounts:
             result["plan"]=effective_plan(db,row["id"])
             return result
 
+    def update_name(self,owner,name):
+        name=" ".join(name.split())
+        if not 1<=len(name)<=100: raise Invalid("Enter a valid name")
+        with self.store.tx() as db:
+            changed=db.execute("UPDATE accounts SET name=? WHERE id=? AND suspended=0 AND verified_at IS NOT NULL",(name,owner))
+            if not changed.rowcount: raise Denied("Account unavailable")
+            audit(db,owner,"profile_name_updated")
+        return name
+
+    def logout_all(self,owner):
+        with self.store.tx() as db:
+            db.execute("DELETE FROM account_sessions WHERE account_id=?",(owner,))
+            audit(db,owner,"logout_all_sessions")
+
     def logout(self,token):
         if not isinstance(token,str) or not TOKEN.fullmatch(token):
             return

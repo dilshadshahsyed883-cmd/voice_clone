@@ -45,6 +45,9 @@ class Reversal(Strict):
     kind:Literal["refunded","chargeback"]
     reference:str=Field(min_length=3,max_length=120)
 
+class ProfileUpdate(Strict):
+    name:str=Field(min_length=1,max_length=100)
+
 class AffiliateApply(Strict):
     channel:str=Field(min_length=1,max_length=100)
     profile_url:str=Field(min_length=1,max_length=500)
@@ -138,6 +141,20 @@ def install(app,get_accounts,web):
     @app.get("/api/account/me")
     def me(request:Request):
         return current(request)
+
+    @app.post("/api/account/profile")
+    def update_profile(body:ProfileUpdate,request:Request):
+        user=current(request)
+        return {"name":accounts().update_name(user["id"],body.name)}
+
+    @app.post("/api/account/logout-all")
+    def logout_all(request:Request):
+        user=current(request)
+        accounts().logout_all(user["id"])
+        response=JSONResponse({"ok":True})
+        response.delete_cookie(COOKIE,path="/",secure=True,httponly=True,samesite="lax")
+        response.delete_cookie(COOKIE_NAME,path="/",secure=True,httponly=True,samesite="lax")
+        return response
 
     @app.post("/api/account/logout")
     def logout(request:Request):

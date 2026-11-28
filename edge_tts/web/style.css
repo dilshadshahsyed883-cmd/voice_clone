@@ -34,3 +34,13 @@
 
 /* Missing voice: visually inactive for synthesis, but opens the required selection dialog. */
 button.primary.needs-voice,button.primary.needs-voice:hover:not(:disabled){opacity:.45;cursor:pointer}
+
+/* Registered workspace: exactly four destinations. Anonymous layout unchanged. */
+.workspace-nav-item{display:block;width:100%;padding:10px 12px;margin-bottom:4px;border-radius:8px;text-decoration:none;text-align:left;font-weight:500;color:var(--text)}
+.workspace-nav-item:hover{background:var(--hover)}
+#registered-nav{display:contents}.account-chip{font-size:12px;text-decoration:none;border:1px solid var(--line);padding:6px 9px;border-radius:8px;white-space:nowrap}
+.generator-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.generator-heading #generator-quota{margin-left:auto;font-weight:400}.generator-heading button{font-size:12px;padding:5px 8px}
+.extended-history{margin-top:14px;border:1px solid var(--line);padding:12px;border-radius:10px}.extended-history summary{cursor:pointer;font-weight:600}.archive-record{border-top:1px solid var(--line);padding:9px 0;overflow-wrap:anywhere}.archive-record p{margin:4px 0}.archive-record button,.archive-pagination button{font-size:11px;padding:4px 7px;margin-left:6px}.archive-pagination{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.batch-dialog{width:min(680px,92vw)}.batch-dialog form{max-height:84dvh;overflow:auto;padding:20px}.batch-script{display:flex;align-items:start;gap:8px;margin:10px 0}.batch-script textarea{width:100%;min-width:0;border:1px solid var(--line);background:var(--bg);padding:10px;border-radius:8px;resize:vertical}.batch-script button{font-size:12px}.batch-dialog #batch-message{color:var(--danger)}
+@media(max-width:1050px){.registered-workspace .workspace{grid-template-columns: minmax(0,1fr) minmax(300px,35%);grid-template-rows:auto minmax(0,1fr)}.registered-workspace .navigation{display:flex;grid-column:1/-1;flex-direction:row;gap:4px;border-right:0;border-bottom:1px solid var(--line);padding:7px 10px;overflow-x:auto}.registered-workspace .navigation .nav-label,.registered-workspace .navigation .support-card{display:none}.registered-workspace .navigation .workspace-nav-item{width:auto;white-space:nowrap;margin:0;flex:none;font-size:12px}}
+@media(max-width:520px){.registered-workspace .workspace{display:flex;flex-direction:column}.registered-workspace .top{gap:7px}.registered-workspace .account-chip{font-size:10px;padding:4px}.registered-workspace .connection{display:none}.registered-workspace .navigation{flex-shrink:0}.generator-heading #generator-quota{margin-left:0}.batch-script{flex-direction:column}}

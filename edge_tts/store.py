@@ -198,6 +198,14 @@ class Store:
     def narration_history(self,owner,page,size):
         with self.tx() as db: return billing.history(db,owner,page,size)
 
+    def delete_archived_history(self,id,owner):
+        with self.tx() as db:
+            row=db.execute("SELECT 1 FROM narration_metadata WHERE job_id=? AND account_id=?",(id,owner)).fetchone()
+            if not row: raise Missing("History record not found")
+            if db.execute("SELECT 1 FROM jobs WHERE id=? AND owner_id=? AND deleted=0 AND status='completed' AND expires_at>?",(id,owner,int(time.time()))).fetchone():
+                raise Conflict("Delete playable audio from recent history first")
+            db.execute("DELETE FROM narration_metadata WHERE job_id=? AND account_id=?",(id,owner))
+
     @staticmethod
     def _join_turn(db,owner):
         # The current owner joins the back only after its active turn ends.

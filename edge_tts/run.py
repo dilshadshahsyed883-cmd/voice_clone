@@ -405,6 +405,11 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         async def narration_history(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(20,ge=1,le=100)):
             return store.narration_history(request.state.owner,page,page_size)
 
+        @app.delete("/api/subscription/history/{id}",status_code=204)
+        async def delete_archived_history(id:str,request:Request):
+            store.delete_archived_history(safe_id(id),request.state.owner)
+            return Response(status_code=204)
+
         @app.post("/api/jobs/batch",status_code=202)
         async def submit_batch(body:BatchIn,request:Request):
             owner=request.state.owner
