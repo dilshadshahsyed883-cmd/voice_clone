@@ -219,6 +219,55 @@ class BackendTests(unittest.TestCase):
                 self.assertIn(jid,Store(root).tombstones())
                 self.assertEqual(client.get("/healthz").status_code,200)
 
+    def test_round_robin_fairness_15_and_3(self):
+        store=self.app.state.store
+        voice={"id":"ur-PK-UzmaNeural","name":"Uzma"}
+        a=self.owner
+        signer=Sessions(store.session_key)
+        c=signer.owner(signer.issue())
+        def submit(owner,label):
+            return store.submit(str(uuid.uuid4()),label,voice,owner=owner)["id"]
+        a_ids=[submit(a,"A"+str(i)) for i in range(15)]
+        first=store.claim()
+        self.assertEqual(first["id"],a_ids[0])
+        # A cannot claim another job, even if another caller tries.
+        self.assertIsNone(store.claim())
+        c_ids=[submit(c,"C"+str(i)) for i in range(3)]
+        store.finish(first["id"],1)
+        expected=[c_ids[0],a_ids[1],c_ids[1],a_ids[2],c_ids[2]]+a_ids[3:]
+        actual=[]
+        for index in range(len(expected)):
+            # Persist queue fairness across Store reopening.
+            store=Store(self.root)
+            job=store.claim()
+            actual.append(job["id"])
+            self.assertIsNone(store.claim())
+            if index==2: store.fail(job["id"],"test failure")
+            else: store.finish(job["id"],1)
+        self.assertEqual(actual,expected)
+        self.assertIsNone(store.claim())
+
+    def test_round_robin_new_user_and_restart(self):
+        store=self.app.state.store
+        voice={"id":"ur-PK-UzmaNeural","name":"Uzma"}
+        signer=Sessions(store.session_key)
+        a,b,c=[signer.owner(signer.issue()) for _ in range(3)]
+        def add(owner):
+            return store.submit(str(uuid.uuid4()),"test",voice,owner=owner)["id"]
+        a1,a2=add(a),add(a)
+        self.assertEqual(store.claim()["id"],a1)
+        b1,b2=add(b),add(b)
+        c1=add(c)
+        store.finish(a1,1)
+        self.assertEqual(store.claim()["id"],b1)
+        # Crash while B is active; recovery gives existing waiting owners turns first.
+        store=Store(self.root);store.recover()
+        for jid in (c1,a2,b1,b2):
+            job=store.claim()
+            self.assertEqual(job["id"],jid)
+            store.finish(jid,1)
+        self.assertIsNone(store.claim())
+
     def test_storage_budget(self):
         self.assertEqual(DATA_LIMIT, 8*1024**3)
         self.assertEqual(MIN_FREE, 512*1024**2)

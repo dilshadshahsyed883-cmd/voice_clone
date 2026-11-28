@@ -70,6 +70,8 @@ class Store:
                 db.execute("ALTER TABLE jobs ADD COLUMN expires_at INTEGER")
                 db.execute("UPDATE jobs SET expires_at=COALESCE(CAST(strftime('%s',updated_at) AS INTEGER),?)+? WHERE status='completed' AND deleted=0 AND owner_id<>?",(int(time.time()),AUDIO_TTL_SECONDS,LEGACY_OWNER))
             db.execute("CREATE INDEX IF NOT EXISTS job_expiry ON jobs(status,deleted,expires_at)")
+            # Persistent FIFO of waiting owners, not of all submitted jobs.
+            db.execute("CREATE TABLE IF NOT EXISTS owner_turns(ticket INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT UNIQUE NOT NULL)")
             db.execute("PRAGMA user_version=2")
 
     @contextmanager
@@ -133,7 +135,14 @@ class Store:
             db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks,rate,pitch,volume,owner_id)
                           VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
                        (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK)),rate,pitch,volume,owner))
+            self._join_turn(db,owner)
             return dict(db.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone())
+
+    @staticmethod
+    def _join_turn(db,owner):
+        # The current owner joins the back only after its active turn ends.
+        if owner!=LEGACY_OWNER and not db.execute("SELECT 1 FROM jobs WHERE owner_id=? AND deleted=0 AND status='processing' LIMIT 1",(owner,)).fetchone():
+            db.execute("INSERT OR IGNORE INTO owner_turns(owner_id) VALUES(?)",(owner,))
 
     def list(self,page,size,*,owner):
         with self.tx() as db:
@@ -152,8 +161,21 @@ class Store:
 
     def claim(self):
         with self.tx() as db:
-            row=db.execute("SELECT * FROM jobs WHERE deleted=0 AND owner_id<>? AND status='queued' ORDER BY created_at,id LIMIT 1",(LEGACY_OWNER,)).fetchone()
+            # The single global render slot is enforced atomically in SQLite.
+            if db.execute("SELECT 1 FROM jobs WHERE deleted=0 AND status='processing' LIMIT 1").fetchone():
+                return None
+            db.execute("""DELETE FROM owner_turns WHERE NOT EXISTS(
+                SELECT 1 FROM jobs WHERE owner_id=owner_turns.owner_id AND deleted=0 AND status='queued')""")
+            # Rejoin the previous owner at the back, or rebuild missing turns
+            # after migration/recovery. Owners already waiting retain tickets.
+            db.execute("""INSERT OR IGNORE INTO owner_turns(owner_id)
+                SELECT owner_id FROM jobs WHERE deleted=0 AND owner_id<>? AND status='queued'
+                GROUP BY owner_id ORDER BY MIN(created_at),owner_id""",(LEGACY_OWNER,))
+            row=db.execute("""SELECT j.* FROM owner_turns t JOIN jobs j ON j.owner_id=t.owner_id
+                WHERE j.deleted=0 AND j.owner_id<>? AND j.status='queued'
+                ORDER BY t.ticket,j.created_at,j.id LIMIT 1""",(LEGACY_OWNER,)).fetchone()
             if row:
+                db.execute("DELETE FROM owner_turns WHERE owner_id=?",(row["owner_id"],))
                 db.execute("UPDATE jobs SET status='processing',error='',updated_at=? WHERE id=?",(now(),row["id"]))
                 return dict(row)
             return None
@@ -162,13 +184,20 @@ class Store:
         with self.tx() as db:
             db.execute("UPDATE jobs SET completed_chunks=?,total_chunks=?,updated_at=? WHERE id=? AND status='processing'",(done,total,now(),id))
 
+    def _rejoin_after_turn(self,db,id):
+        row=db.execute("SELECT owner_id FROM jobs WHERE id=?",(id,)).fetchone()
+        if row and db.execute("SELECT 1 FROM jobs WHERE owner_id=? AND deleted=0 AND status='queued' LIMIT 1",(row["owner_id"],)).fetchone():
+            self._join_turn(db,row["owner_id"])
+
     def finish(self,id,duration):
         with self.tx() as db:
-            db.execute("UPDATE jobs SET status='completed',duration_seconds=?,completed_chunks=total_chunks,error='',updated_at=?,expires_at=? WHERE id=? AND status='processing'",(duration,now(),int(time.time())+AUDIO_TTL_SECONDS,id))
+            changed=db.execute("UPDATE jobs SET status='completed',duration_seconds=?,completed_chunks=total_chunks,error='',updated_at=?,expires_at=? WHERE id=? AND status='processing'",(duration,now(),int(time.time())+AUDIO_TTL_SECONDS,id))
+            if changed.rowcount: self._rejoin_after_turn(db,id)
 
     def fail(self,id,message):
         with self.tx() as db:
-            db.execute("UPDATE jobs SET status='failed',error=?,updated_at=? WHERE id=? AND status='processing'",(message[:500],now(),id))
+            changed=db.execute("UPDATE jobs SET status='failed',error=?,updated_at=? WHERE id=? AND status='processing'",(message[:500],now(),id))
+            if changed.rowcount: self._rejoin_after_turn(db,id)
 
     def retry(self,id,*,owner):
         with self.tx() as db:
@@ -178,6 +207,7 @@ class Store:
             if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]>=MAX_ACTIVE:
                 raise Capacity("Queue is full")
             db.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE id=?",(now(),id))
+            self._join_turn(db,owner)
 
     def rename(self,id,title,*,owner):
         with self.tx() as db:
