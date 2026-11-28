@@ -69,7 +69,7 @@ DIGEST="$(sha256sum "$WORK/web.tar" | awk '{print $1}')"
 mkdir "$WORK/web"
 tar -xf "$WORK/web.tar" -C "$WORK/web" --no-same-owner
 SRC="$WORK/web"
-for f in run.py requirements.txt deploy/edge-tts-web.service deploy/edge-tts-web.env.example deploy/guarded-release.sh deploy/check-env.py deploy/nginx-cutover.sh deploy/release-ready.py; do
+for f in run.py requirements.txt deploy/edge-tts-web.service deploy/edge-tts-web.env.example deploy/guarded-release.sh deploy/check-env.py deploy/nginx-cutover.sh deploy/release-ready.py deploy/reuse-packages.py; do
   [[ -f "$SRC/$f" ]] || fail "Missing release file $f"
 done
 bash -n "$SRC/deploy/guarded-release.sh"
@@ -143,13 +143,39 @@ install -d -o root -g root -m 0755 "$STAGE/edge_tts"
 tar -xf "$WORK/web.tar" -C "$STAGE/edge_tts" --no-same-owner
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
-# Install only in this release-specific virtual environment; never into system Python.
-install -d -o "$USER_NAME" -g "$(id -gn "$USER_NAME")" -m 0755 "$STAGE/.venv"
-runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" bash -c 'umask 022; exec python3 -m venv "$1"' _ "$STAGE/.venv"
-runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" bash -c 'umask 022; exec "$1/bin/python" -m pip install --disable-pip-version-check --no-cache-dir -r "$2"' _ "$STAGE/.venv" "$STAGE/edge_tts/requirements.txt"
-chown -hR root:root "$STAGE/.venv"
-# Keep root-owned runtime readable/executable by the unprivileged service.
-chmod -R go-w "$STAGE/.venv"
+# Each release still owns its own venv and interpreter entry points.
+# Copy only installed modules from the verified current release, never share
+# mutable environments or copy venv scripts with absolute old-release shebangs.
+PIP_CACHE="$ROOT/pip-cache"
+safe_dir "$PIP_CACHE" "$USER_NAME" 700
+make_venv(){
+  install -d -o "$USER_NAME" -g "$(id -gn "$USER_NAME")" -m 0755 "$STAGE/.venv"
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" bash -c 'umask 022; exec python3 -m venv "$1"' _ "$STAGE/.venv"
+  chown -hR root:root "$STAGE/.venv"
+  chmod -R go-w "$STAGE/.venv"
+}
+check_packages(){
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" PYTHONDONTWRITEBYTECODE=1 "$STAGE/.venv/bin/python" -m pip check &&
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" PYTHONDONTWRITEBYTECODE=1 "$STAGE/.venv/bin/python" -m pip install --dry-run --no-index --disable-pip-version-check -r "$STAGE/edge_tts/requirements.txt" > "$WORK/requirements-check.log" 2>&1
+}
+make_venv
+REUSED=0
+if [[ -n "$OLD" ]] && python3 "$SRC/deploy/reuse-packages.py" "$OLD" "$STAGE" && check_packages; then
+  REUSED=1
+  echo 'DEPENDENCIES_REUSED=PASS'
+else
+  # A failed copy or dependency check cannot contaminate a fresh install.
+  [[ "$STAGE" == "$ROOT/releases/$SHA" ]] || fail 'Unexpected candidate path'
+  rm -rf -- "$STAGE/.venv"
+  make_venv
+  chown -hR "$USER_NAME:$(id -gn "$USER_NAME")" "$STAGE/.venv"
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" bash -c 'umask 022; exec "$1/bin/python" -m pip install --disable-pip-version-check --cache-dir "$3" -r "$2"' _ "$STAGE/.venv" "$STAGE/edge_tts/requirements.txt" "$PIP_CACHE"
+  chown -hR root:root "$STAGE/.venv"
+  chmod -R go-w "$STAGE/.venv"
+  check_packages || fail 'Fresh dependency validation failed'
+  echo 'DEPENDENCIES_FRESH_INSTALL=PASS'
+fi
+# All source/engine/SDK tests below remain mandatory on both paths.
 # Tests use disposable configuration, never the live environment. No EXE/CI build.
 (
   cd "$STAGE"
