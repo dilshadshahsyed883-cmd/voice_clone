@@ -132,7 +132,7 @@
   const active = j => ["queued","processing","generating"].includes(j.status);
   function statusLabel(status){return ({queued:"Queued",processing:"Generating",generating:"Generating",completed:"Completed",failed:"Failed",cancelled:"Cancelled",paused:"Paused"})[status]||"Unknown";}
   function updateSelection(){
-    const ids=state.jobs.filter(j=>!active(j)).map(j=>j.id);
+    const ids=state.jobs.map(j=>j.id);
     $("select-page").checked=ids.length>0&&ids.every(id=>state.selected.has(id));
     $("select-page").indeterminate=ids.some(id=>state.selected.has(id))&&!$("select-page").checked;
     $("select-page").disabled=ids.length===0;
@@ -150,7 +150,7 @@
     $("history-list").innerHTML=state.jobs.map(j=>{
       const id=esc(j.id), done=completed(j), isActive=active(j), voice=voiceById(j.voice_id);
       const duration=Math.max(0,Number(j.duration_seconds)||0);
-      return '<article class="job" data-job="'+id+'"><div class="job-head"><input type="checkbox" data-action="select" data-id="'+id+'" aria-label="Select narration" '+(state.selected.has(j.id)?"checked ":"")+(isActive?"disabled":"")+'><div class="job-info"><div class="job-title" title="'+esc(j.title)+'">'+esc(j.title||"Narration")+'</div><div class="job-meta"><span class="muted">'+esc(j.voice_name||voice?.name||j.voice_id)+'</span><span class="status '+(done?"completed":j.status==="failed"?"failed":"")+'">'+statusLabel(j.status)+'</span></div></div>'+(!isActive?'<details class="job-menu" data-id="'+id+'" '+(openMenu===j.id?"open":"")+'><summary aria-label="Narration actions">⋮</summary><div class="menu-items">'+(done?'<button data-action="rename" data-id="'+id+'">✎ Rename</button>':"")+'<button class="danger" data-action="delete" data-id="'+id+'">Delete</button></div></details>':"")+'</div>'+
+      return '<article class="job" data-job="'+id+'"><div class="job-head"><input type="checkbox" data-action="select" data-id="'+id+'" aria-label="Select narration" '+(state.selected.has(j.id)?"checked ":"")+""+'><div class="job-info"><div class="job-title" title="'+esc(j.title)+'">'+esc(j.title||"Narration")+'</div><div class="job-meta"><span class="muted">'+esc(j.voice_name||voice?.name||j.voice_id)+'</span><span class="status '+(done?"completed":j.status==="failed"?"failed":"")+'">'+statusLabel(j.status)+'</span></div></div>'+'<details class="job-menu" data-id="'+id+'" '+(openMenu===j.id?"open":"")+'><summary aria-label="Narration actions">⋮</summary><div class="menu-items">'+'<button data-action="rename" data-id="'+id+'">✎ Rename</button>'+'<button class="danger" data-action="delete" data-id="'+id+'">Delete</button></div></details>'+'</div>'+
       (done?'<div class="audio-row"><button data-action="play" data-id="'+id+'" aria-label="Play or pause">'+(playing===j.id&&!audio.paused?"Ⅱ":"▷")+'</button><input type="range" class="seek" data-action="seek" data-id="'+id+'" min="0" max="'+duration+'" step="0.1" value="'+(playing===j.id?audio.currentTime:0)+'" aria-label="Audio position"><span class="time">'+fmt(playing===j.id?audio.currentTime:0)+' / '+fmt(duration)+'</span></div>':isActive?'<div class="job-progress'+(j.status==="queued"?" queued":"")+'" role="progressbar" aria-label="'+(j.status==="queued"?"Narration queued":"Generating narration")+'"><span aria-hidden="true"></span></div>':j.status==="failed"?'<p class="inline-error">'+esc(j.error||"Generation failed.")+'</p><button data-action="retry" data-id="'+id+'">Retry</button>':"")+
       '<div class="job-bottom"><time>'+esc(jobDate(j.created_at))+'</time>'+(done?'<button data-action="share" data-id="'+id+'">Share</button><button data-action="download" data-id="'+id+'">↓ Download</button>':"")+'<button data-action="restore" data-id="'+id+'" title="Restore script and voice" aria-label="Restore script and voice">↶</button></div></article>';
     }).join("")||empty("No narration history yet. Generate your first script.");
@@ -167,7 +167,7 @@
       if(seq!==state.historySeq)return;
       if(!Array.isArray(result.items))throw new Error("Invalid history response");
       state.jobs=result.items;state.page=Math.max(1,Number(result.page)||1);state.pages=Math.max(1,Number(result.pages)||1);
-      const eligible=new Set(state.jobs.filter(j=>!active(j)).map(j=>j.id));state.selected=new Set([...state.selected].filter(id=>eligible.has(id)));
+      const eligible=new Set(state.jobs.map(j=>j.id));state.selected=new Set([...state.selected].filter(id=>eligible.has(id)));
       renderHistory(force);
     }catch(e){if(seq!==state.historySeq)return;if(!state.jobs.length){$("history-list").innerHTML=empty("History unavailable: "+errorMessage(e),"reload-history");}else if(force)toast(errorMessage(e));}
     finally{if(seq===state.historySeq)state.historyBusy=false;}
@@ -203,7 +203,7 @@
     if(ids.includes(playing)){audio.pause();audio.removeAttribute("src");audio.load();playing="";}
     ids.forEach(id=>state.selected.delete(id));await loadHistory(1,{force:true});toast("Narration deleted.");
   }
-  function confirmDelete(ids){openAction("Delete narration"+(ids.length>1?"s":"")+"?",'<p>Delete '+ids.length+' selected narration'+(ids.length>1?"s":"")+' and associated audio files?</p>',"Delete",()=>removeJobs(ids));}
+  function confirmDelete(ids){const hasActive=state.jobs.some(j=>ids.includes(j.id)&&active(j));openAction("Delete narration"+(ids.length>1?"s":"")+"?",'<p>Delete '+ids.length+' selected narration'+(ids.length>1?"s":"")+' and associated audio files?'+(hasActive?' Queued jobs will be removed and any active generation cancelled.':'')+'</p>',"Delete",()=>removeJobs(ids));}
   $("history-list").onclick=async e=>{
     const b=e.target.closest("[data-action]");if(!b)return;
     const action=b.dataset.action;
@@ -234,7 +234,7 @@
   };
   $("history-list").oninput=e=>{if(e.target.dataset.action!=="seek")return;const j=state.jobs.find(x=>x.id===e.target.dataset.id);if(!j)return;const row=e.target.closest("[data-job]");row.querySelector(".time").textContent=fmt(e.target.value)+" / "+fmt(e.target.max);};
   $("history-list").onchange=async e=>{if(e.target.dataset.action!=="seek")return;const j=state.jobs.find(x=>x.id===e.target.dataset.id);if(!j)return;const target=Number(e.target.value);if(playing!==j.id){audio.pause();playing=j.id;audio.src="/api/jobs/"+enc(j.id)+"/audio";}try{audio.currentTime=target;}catch(err){toast("Seek unavailable.");}syncAudio();};
-  $("select-page").onchange=()=>{for(const j of state.jobs){if(!active(j)){if($("select-page").checked)state.selected.add(j.id);else state.selected.delete(j.id);}}renderHistory(true);};
+  $("select-page").onchange=()=>{for(const j of state.jobs){if($("select-page").checked)state.selected.add(j.id);else state.selected.delete(j.id);}renderHistory(true);};
   $("bulk-delete").onclick=()=>confirmDelete([...state.selected]);
   $("bulk-download").onclick=async()=>{
     try{const r=await fetch("/api/jobs/bulk-download",json("POST",{ids:[...state.selected]}));if(!r.ok)throw new Error("ZIP download failed ("+r.status+")");const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="narrations.zip";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}catch(e){toast(errorMessage(e));}

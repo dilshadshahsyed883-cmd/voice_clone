@@ -101,6 +101,11 @@ class Store:
 
     def recover(self):
         with self.tx() as db:
+            # No renderer survives process restart. Recover interrupted deletions
+            # as tombstones; startup cleanup removes any remaining files.
+            cancelled=[r[0] for r in db.execute("SELECT id FROM jobs WHERE deleted=1 AND status='processing'")]
+            db.execute("UPDATE jobs SET status='cancelled' WHERE deleted=1 AND status='processing'")
+            for id in cancelled: self._rejoin_after_turn(db,id)
             db.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE deleted=0 AND owner_id<>? AND status='processing'",(now(),LEGACY_OWNER))
 
     def get(self, id, *, owner):
@@ -148,7 +153,7 @@ class Store:
     @staticmethod
     def _join_turn(db,owner):
         # The current owner joins the back only after its active turn ends.
-        if owner!=LEGACY_OWNER and not db.execute("SELECT 1 FROM jobs WHERE owner_id=? AND deleted=0 AND status='processing' LIMIT 1",(owner,)).fetchone():
+        if owner!=LEGACY_OWNER and not db.execute("SELECT 1 FROM jobs WHERE owner_id=? AND status='processing' LIMIT 1",(owner,)).fetchone():
             db.execute("INSERT OR IGNORE INTO owner_turns(owner_id) VALUES(?)",(owner,))
 
     def list(self,page,size,*,owner):
@@ -169,7 +174,7 @@ class Store:
     def claim(self):
         with self.tx() as db:
             # The single global render slot is enforced atomically in SQLite.
-            if db.execute("SELECT 1 FROM jobs WHERE deleted=0 AND status='processing' LIMIT 1").fetchone():
+            if db.execute("SELECT 1 FROM jobs WHERE status='processing' LIMIT 1").fetchone():
                 return None
             db.execute("""DELETE FROM owner_turns WHERE NOT EXISTS(
                 SELECT 1 FROM jobs WHERE owner_id=owner_turns.owner_id AND deleted=0 AND status='queued')""")
@@ -189,7 +194,7 @@ class Store:
 
     def progress(self,id,done,total):
         with self.tx() as db:
-            db.execute("UPDATE jobs SET completed_chunks=?,total_chunks=?,updated_at=? WHERE id=? AND status='processing'",(done,total,now(),id))
+            db.execute("UPDATE jobs SET completed_chunks=?,total_chunks=?,updated_at=? WHERE id=? AND deleted=0 AND status='processing'",(done,total,now(),id))
 
     def _rejoin_after_turn(self,db,id):
         row=db.execute("SELECT owner_id FROM jobs WHERE id=?",(id,)).fetchone()
@@ -198,12 +203,12 @@ class Store:
 
     def finish(self,id,duration):
         with self.tx() as db:
-            changed=db.execute("UPDATE jobs SET status='completed',duration_seconds=?,completed_chunks=total_chunks,error='',updated_at=?,expires_at=? WHERE id=? AND status='processing'",(duration,now(),int(time.time())+AUDIO_TTL_SECONDS,id))
+            changed=db.execute("UPDATE jobs SET status='completed',duration_seconds=?,completed_chunks=total_chunks,error='',updated_at=?,expires_at=? WHERE id=? AND deleted=0 AND status='processing'",(duration,now(),int(time.time())+AUDIO_TTL_SECONDS,id))
             if changed.rowcount: self._rejoin_after_turn(db,id)
 
     def fail(self,id,message):
         with self.tx() as db:
-            changed=db.execute("UPDATE jobs SET status='failed',error=?,updated_at=? WHERE id=? AND status='processing'",(message[:500],now(),id))
+            changed=db.execute("UPDATE jobs SET status='failed',error=?,updated_at=? WHERE id=? AND deleted=0 AND status='processing'",(message[:500],now(),id))
             if changed.rowcount: self._rejoin_after_turn(db,id)
 
     def retry(self,id,*,owner):
@@ -219,16 +224,26 @@ class Store:
         with self.tx() as db:
             row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
             if not row: raise Missing("Narration not found")
-            if row["status"]!="completed": raise Conflict("Only completed jobs can be renamed")
-            db.execute("UPDATE jobs SET title=?,updated_at=? WHERE id=?",(title,now(),id))
+            db.execute("UPDATE jobs SET title=?,updated_at=? WHERE id=? AND owner_id=? AND deleted=0",(title,now(),id,owner))
 
     def delete(self,ids,*,owner):
         with self.tx() as db:
+            processing=[]
+            # Validate all ownership before mutating any row.
             for id in ids:
                 row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
                 if not row: raise Missing("Narration not found")
-                if row["status"] in ACTIVE: raise Conflict("Active jobs cannot be deleted")
+                if row["status"]=="processing": processing.append(id)
             db.executemany("UPDATE jobs SET deleted=1,deleted_at=?,share_token=NULL,script='',title='',error='' WHERE id=? AND owner_id=?",[(now(),id,owner) for id in ids])
+            db.execute("""DELETE FROM owner_turns WHERE owner_id=? AND NOT EXISTS(
+                SELECT 1 FROM jobs WHERE owner_id=? AND deleted=0 AND status='queued')""",(owner,owner))
+            # A processing tombstone holds the global render slot until drained.
+            return processing
+
+    def finish_cancel(self,id):
+        with self.tx() as db:
+            changed=db.execute("UPDATE jobs SET status='cancelled' WHERE id=? AND deleted=1 AND status='processing'",(id,))
+            if changed.rowcount: self._rejoin_after_turn(db,id)
 
     def expire_completed(self, timestamp=None):
         """Atomically hide expired audio and revoke public shares before file cleanup."""
@@ -240,11 +255,11 @@ class Store:
 
     def tombstones(self):
         with self.tx() as db:
-            return [r[0] for r in db.execute("SELECT id FROM jobs WHERE deleted=1")]
+            return [r[0] for r in db.execute("SELECT id FROM jobs WHERE deleted=1 AND status<>'processing'")]
 
     def prune_tombstone(self,id):
         with self.tx() as db:
-            db.execute("DELETE FROM jobs WHERE id=? AND deleted=1 AND deleted_at < strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-7 days')",(id,))
+            db.execute("DELETE FROM jobs WHERE id=? AND deleted=1 AND status<>'processing' AND deleted_at < strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-7 days')",(id,))
 
     def share(self,id,token=None,*,owner):
         with self.tx() as db:

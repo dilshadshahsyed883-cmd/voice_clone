@@ -98,6 +98,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     write_events=deque(); preview_events=deque(); zip_busy=False
     store=None
     sessions=None
+    active_id=None; render_task=None; cancel_requested=False
 
     def safe_dirs():
         for p in (root,out,cache,previews):
@@ -147,6 +148,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         events.append(t)
 
     async def worker():
+        nonlocal active_id,render_task,cancel_requested
         while not stop.is_set():
             job=store.claim()
             if job is None:
@@ -155,14 +157,20 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
                 except asyncio.TimeoutError: pass
                 continue
             id=job["id"]
+            active_id=id; cancel_requested=False; render_task=None
             try:
                 async with upstream:
+                    if cancel_requested: raise RenderStopped("Narration deleted")
                     chunk_size,streams=render_profile(job,cache)
-                    path=await renderer(job_id=id,script=job["script"],voice=job["voice_id"],
+                    render_task=asyncio.create_task(renderer(job_id=id,script=job["script"],voice=job["voice_id"],
                         chunk_size=chunk_size,parallel_chunks=streams,adaptive_throttle=True,
                         rate=job["rate"],pitch=job["pitch"],volume=job["volume"],
-                        cache_dir=cache,output_dir=out,catalog=catalog,stopped=stop.is_set,
-                        progress=lambda done,total:store.progress(id,done,total))
+                        cache_dir=cache,output_dir=out,catalog=catalog,stopped=lambda:stop.is_set() or cancel_requested,
+                        progress=lambda done,total:store.progress(id,done,total)))
+                    # Shield the child so shutdown cannot deliver a second cancellation
+                    # while the child is waiting for its blocking FFmpeg merge to finish.
+                    path=await asyncio.shield(render_task)
+                    if cancel_requested: raise RenderStopped("Narration deleted")
                     expected=out/(id+".mp3")
                     if Path(path)!=expected or expected.is_symlink(): raise RuntimeError("Unexpected audio path")
                     duration=verify_mp3(expected)/1000
@@ -170,12 +178,23 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
                     try: clean(id,audio=False)
                     except OSError: LOG.warning("Completed cache cleanup failed for %s",id)
             except (asyncio.CancelledError, RenderStopped):
-                if not stop.is_set(): store.fail(id,"Generation interrupted")
+                if render_task is not None and not render_task.done():
+                    if not render_task.cancelling(): render_task.cancel()
+                    await asyncio.gather(render_task,return_exceptions=True)
+                if not stop.is_set() and not cancel_requested: store.fail(id,"Generation interrupted")
                 if stop.is_set(): break
             except Exception as e:
-                LOG.warning("Edge job %s failed: %s",id,type(e).__name__)
-                message=str(e) if isinstance(e,RuntimeError) and re.fullmatch(r"Chunk \d+/\d+ failed after 3 attempts: [A-Za-z0-9_]+",str(e)) else "Generation failed; retry the narration."
-                store.fail(id,message)
+                if not cancel_requested:
+                    LOG.warning("Edge job %s failed: %s",id,type(e).__name__)
+                    message=str(e) if isinstance(e,RuntimeError) and re.fullmatch(r"Chunk \d+/\d+ failed after 3 attempts: [A-Za-z0-9_]+",str(e)) else "Generation failed; retry the narration."
+                    store.fail(id,message)
+            finally:
+                if cancel_requested:
+                    # Child (including FFmpeg) has finished; no writer can race cleanup.
+                    try: clean(id)
+                    except OSError: LOG.warning("Pending file cleanup for %s",id)
+                    store.finish_cancel(id)
+                render_task=None; active_id=None; cancel_requested=False
 
     @asynccontextmanager
     async def lifespan(app):
@@ -333,10 +352,18 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         return path
 
     def delete_ids(ids,owner):
-        store.delete(ids,owner=owner)
+        nonlocal cancel_requested
+        processing=store.delete(ids,owner=owner)
         for id in ids:
+            if id==active_id and id in processing:
+                cancel_requested=True
+                if render_task is not None and not render_task.done() and not render_task.cancelling():
+                    render_task.cancel()
+                continue
             try: clean(id)
             except OSError: LOG.warning("Pending file cleanup for %s",id)
+            if id in processing: store.finish_cancel(id)
+        wake.set()
 
     @app.post("/api/jobs/bulk-delete",status_code=204)
     async def bulk_delete(body:Selection,request:Request):

@@ -1,4 +1,4 @@
-import tempfile, unittest, uuid, shutil, sqlite3, time
+import tempfile, unittest, uuid, shutil, sqlite3, time, asyncio, threading
 from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
@@ -46,7 +46,6 @@ class BackendTests(unittest.TestCase):
         body,id=self.submit()
         self.assertEqual(self.client.post("/api/jobs",json=body).json()["id"],id)
         self.assertEqual(self.client.post("/api/jobs",json={**body,"script":"Other"}).status_code,409)
-        self.assertEqual(self.client.delete("/api/jobs/"+id).status_code,409)
         self.assertNotIn("script",self.client.get("/api/jobs").json()["items"][0])
         self.assertEqual(self.client.get("/api/jobs/"+id).json()["script"],"Hello")
         store=self.app.state.store
@@ -55,6 +54,77 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/jobs/"+id+"/retry").status_code,202)
         store.claim();store.recover()
         self.assertEqual(store.get(id,owner=self.owner)["status"],"queued")
+    def test_rename_and_delete_active_jobs(self):
+        _,jid=self.submit("first")
+        _,queued=self.submit("second")
+        store=self.app.state.store
+        self.assertEqual(self.client.patch("/api/jobs/"+queued,json={"title":"Queued title"}).status_code,204)
+        self.assertEqual(store.claim()["id"],jid)
+        self.assertEqual(self.client.patch("/api/jobs/"+jid,json={"title":"Generating title"}).status_code,204)
+        store.finish(jid,1)
+        self.assertEqual(store.get(jid,owner=self.owner)["title"],"Generating title")
+        self.assertEqual(self.client.delete("/api/jobs/"+queued).status_code,204)
+        self.assertEqual(self.client.get("/api/jobs/"+queued).status_code,404)
+        self.assertIsNone(store.claim())
+        _,active=self.submit("cancel")
+        store.claim()
+        self.assertEqual(self.client.delete("/api/jobs/"+active).status_code,204)
+        self.assertEqual(self.client.get("/api/jobs/"+active).status_code,404)
+        self.assertEqual(store.active_count(),0)
+
+    def test_live_worker_cancellation_drains_before_next_owner(self):
+        # Fake renderer waits through cancellation to simulate FFmpeg draining.
+        entered=threading.Event(); cancelled=threading.Event(); release=threading.Event(); next_entered=threading.Event()
+        observed=[]
+        async def renderer(**kw):
+            jid=kw["job_id"]
+            observed.append(jid)
+            path=kw["output_dir"]/(jid+".mp3")
+            work=kw["cache_dir"]/(jid+"-fake");work.mkdir()
+            (work/"chunk").write_bytes(b"chunk")
+            if len(observed)==1:
+                entered.set()
+                try: await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    while not release.is_set(): await asyncio.sleep(.01)
+                    path.write_bytes(b"late partial")
+                    raise
+            next_entered.set()
+            path.write_bytes(b"audio")
+            return path
+        with tempfile.TemporaryDirectory() as temp, patch("edge_tts.run.verify_mp3",return_value=1000):
+            root=Path(temp)
+            app=create_app(root,catalog=Catalog(),renderer=renderer)
+            with TestClient(app,base_url="https://testserver") as a:
+                b=TestClient(app,base_url="https://testserver")
+                try:
+                    for client in (a,b): client.get("/api/session").raise_for_status()
+                    def add(client,label):
+                        return client.post("/api/jobs",json={"script":label,"voice_id":"ur-PK-UzmaNeural","request_id":str(uuid.uuid4())}).json()["id"]
+                    first=add(a,"first")
+                    self.assertTrue(entered.wait(5))
+                    second=add(a,"second")
+                    other=add(b,"other")
+                    self.assertEqual(b.delete("/api/jobs/"+first).status_code,404)
+                    self.assertEqual(a.patch("/api/jobs/"+first,json={"title":"Renamed"}).status_code,204)
+                    self.assertEqual(a.delete("/api/jobs/"+first).status_code,204)
+                    self.assertTrue(cancelled.wait(5))
+                    self.assertEqual(a.get("/api/jobs/"+first).status_code,404)
+                    self.assertIsNone(app.state.store.claim())
+                    self.assertFalse(next_entered.is_set())
+                    self.assertTrue((root/"cache"/(first+"-fake")).exists())
+                    release.set()
+                    self.assertTrue(next_entered.wait(5))
+                    deadline=time.monotonic()+5
+                    while len(observed)<3 and time.monotonic()<deadline: time.sleep(.02)
+                    self.assertEqual(observed,[first,other,second])
+                    self.assertFalse((root/"cache"/(first+"-fake")).exists())
+                    self.assertFalse((root/"audio"/(first+".mp3")).exists())
+                finally:
+                    release.set()
+                    b.close()
+
     def test_completed_download_share_delete(self):
         _,id=self.submit()
         store=self.app.state.store;store.claim();store.finish(id,1)
