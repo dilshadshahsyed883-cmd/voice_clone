@@ -23,3 +23,16 @@ This commit records the project folder and approved scope only; it does not impl
 
 ## Initial access policy
 User requested direct opening without username/password for now. No login page. Until authentication is added, anyone able to reach the public service may access shared history and submit jobs; keep sensitive scripts out of it. Apply server-side rate limits, request size limits, bounded job concurrency and storage quotas. Do not expose unrelated VPS files or services. No public deployment performed by this documentation change.
+
+## Deployed foundation (compatibility snapshot)
+The initial runnable web workspace now provides the script editor, voice catalog and filters, speed/pitch/volume, health endpoint, and immediate MP3 generation/playback/download. The foundation was deployed from commit 6910ccc5344ecfbec1a8cde9b1c65e58bd9282ce and verified via loopback generation and public HTTPS health/UI. Its app.py and index.html are compatibility entrypoints for that deployment, not the advanced application. The separate main implementation uses edge_tts.run and edge_tts/web/; see ENGINE.md, BACKEND.md and deploy/README.md. Its persistent job engine, history, favorites, previews, restart recovery and share links require separate integration and deployment verification. Development uses one worker and a conservative three simultaneous synthesis streams within one request; this is not a validated production concurrency target.
+
+### Foundation-only local development (Python 3.10+, FFmpeg on PATH)
+```sh
+cd edge_tts
+python -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+python -m uvicorn app:app --host 127.0.0.1 --port 18875 --workers 1
+```
+Open http://127.0.0.1:18875. The port is a proposed local development port, not an approved VPS allocation. The live catalog and generation require network access to the Edge service. Before public exposure, validate upstream connectivity and usage terms, request body limits, abuse controls, storage quotas, timeout policy, service isolation, DNS and TLS. This foundation is not yet production-ready.
