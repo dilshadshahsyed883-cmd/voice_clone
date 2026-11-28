@@ -213,7 +213,11 @@ class Accounts:
             row=db.execute("""SELECT a.*,p.plan FROM account_sessions s JOIN accounts a ON a.id=s.account_id
                 JOIN account_subscriptions p ON p.account_id=a.id WHERE s.token_hash=? AND s.expires_at>?
                 AND a.suspended=0 AND a.verified_at IS NOT NULL""",(digest(token),stamp())).fetchone()
-            return public(row) if row else None
+            if not row: return None
+            from .subscriptions import effective_plan
+            result=public(row)
+            result["plan"]=effective_plan(db,row["id"])
+            return result
 
     def logout(self,token):
         if not isinstance(token,str) or not TOKEN.fullmatch(token):

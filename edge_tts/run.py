@@ -15,6 +15,7 @@ from .core import validate_script, split_script, MAX_CHUNK, PRODUCTION_CHUNK, PR
 from .engine import render_job, generate_preview, verify_mp3, RenderStopped, work_signature
 from .store import Store, Missing, Conflict, Capacity
 from .sessions import Sessions, COOKIE_NAME, SESSION_AGE
+from . import subscriptions as billing
 
 LOG=logging.getLogger("edge_tts")
 WEB=Path(__file__).parent/"web"
@@ -37,6 +38,8 @@ class JobIn(VoiceControls):
     script:str=Field(min_length=1,max_length=20000)
     voice_id:str=Field(min_length=1,max_length=100)
     request_id:UUID4
+class BatchIn(Strict):
+    items:list[JobIn]=Field(min_length=1,max_length=10)
 class Rename(Strict):
     title:str=Field(min_length=1,max_length=75)
 class Filters(Strict):
@@ -160,7 +163,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         if storage_size()+reserve>DATA_LIMIT or shutil.disk_usage(root).free<MIN_FREE+reserve:
             raise Capacity("Storage limit reached; delete old narrations")
 
-    def rate(events,max_events):
+    def rate_limit(events,max_events):
         t=time.monotonic()
         while events and events[0]<t-60: events.popleft()
         if len(events)>=max_events: raise HTTPException(429,"Too many requests; try again shortly")
@@ -224,7 +227,11 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         task=None; retention_task=None
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            store=Store(root,account_mode=account_mode); sessions=Sessions(store.session_key); store.recover()
+            basic_voices=os.environ.get("EDGE_TTS_BASIC_VOICES")
+            allowed_voices=None if basic_voices is None else {v.strip() for v in basic_voices.split(",") if v.strip()}
+            if allowed_voices is not None and (not allowed_voices or any(not VOICE_RE.fullmatch(v) for v in allowed_voices)):
+                raise RuntimeError("Invalid basic voice allowlist")
+            store=Store(root,account_mode=account_mode,basic_voices=allowed_voices); sessions=Sessions(store.session_key); store.recover()
             if account_mode:
                 from .accounts import Accounts
                 accounts=Accounts(store,account_mailer)
@@ -251,6 +258,11 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     async def conflict(request,e): return JSONResponse({"detail":str(e)},409)
     @app.exception_handler(Capacity)
     async def full(request,e): return JSONResponse({"detail":str(e)},429)
+    @app.exception_handler(billing.EntitlementError)
+    async def entitlement(request,e): return JSONResponse({"detail":str(e)},403)
+    @app.exception_handler(billing.QuotaExceeded)
+    async def quota(request,e): return JSONResponse({"detail":str(e)},429)
+
     @app.middleware("http")
     async def guards(request:Request,call_next):
         method=request.method
@@ -270,10 +282,10 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
                 return JSONResponse({"detail":"Request too large"},413)
             if length and int(length)>0 and request.headers.get("content-type","").split(";")[0].lower()!="application/json":
                 return JSONResponse({"detail":"JSON required"},415)
-            try: rate(write_events,60)
+            try: rate_limit(write_events,60)
             except HTTPException as e: return JSONResponse({"detail":e.detail},e.status_code)
         path=request.url.path
-        if path=="/api/preferences" or path.startswith("/api/preferences/") or path=="/api/jobs" or path.startswith("/api/jobs/"):
+        if path=="/api/preferences" or path.startswith("/api/preferences/") or path=="/api/jobs" or path.startswith("/api/jobs/") or (account_mode and (path=="/api/voices" or path.startswith(("/api/voices/","/api/subscription/")) or path=="/api/subscription")):
             if account_mode:
                 from .accounts import COOKIE
                 account=accounts.session(request.cookies.get(COOKIE)) if accounts else None
@@ -308,12 +320,16 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         except Exception: raise HTTPException(503,"Edge voice catalog unavailable")
 
     @app.get("/api/voices")
-    async def voices():
-        try: return {"voices":await catalog.list()}
+    async def voices(request:Request):
+        try: voices=await catalog.list()
         except Exception: raise HTTPException(503,"Edge voice catalog unavailable")
+        if account_mode and store.subscription(request.state.owner)["plan"]=="FREE":
+            voices=[v for v in voices if v["id"] in store.basic_voices]
+        return {"voices":voices}
 
     @app.get("/api/voices/{id}/preview")
-    async def preview(id:str,rate:int=Query(0,ge=-50,le=50),pitch:int=Query(0,ge=-100,le=100),volume:int=Query(0,ge=-50,le=50)):
+    async def preview(id:str,request:Request,rate:int=Query(0,ge=-50,le=50),pitch:int=Query(0,ge=-100,le=100),volume:int=Query(0,ge=-50,le=50)):
+        if account_mode: store.check_voice(request.state.owner,id)
         v=await require_voice(id)
         identity=id if (rate,pitch,volume)==(0,0,0) else f"{id}:{rate}:{pitch}:{volume}"
         key=hashlib.sha256(identity.encode()).hexdigest()
@@ -322,7 +338,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         if target.is_file():
             try: verify_mp3(target); return FileResponse(target,media_type="audio/mpeg")
             except Exception: target.unlink(missing_ok=True)
-        rate(preview_events,12)
+        rate_limit(preview_events,12)
         if upstream.locked(): raise HTTPException(429,"Voice engine busy; try sample again shortly")
         async with upstream:
             async with admission: capacity(extra_bytes=CHUNK_BYTES)
@@ -351,7 +367,9 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     async def prefs(request:Request): return store.preferences(owner=request.state.owner)
     @app.put("/api/preferences")
     async def put_prefs(body:Prefs,request:Request):
-        if body.voice_id: await require_voice(body.voice_id)
+        if body.voice_id:
+            if account_mode: store.check_voice(request.state.owner,body.voice_id)
+            await require_voice(body.voice_id)
         if any(not VOICE_RE.fullmatch(x) for x in body.favorites): raise HTTPException(422,"Invalid favorite ID")
         data=body.model_dump();data["favorites"]=list(dict.fromkeys(data["favorites"]))
         store.save_preferences(data,owner=request.state.owner);return data
@@ -369,6 +387,48 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             if old: return {"id":old["id"],"status":old["status"]}
             capacity(script);job=store.submit(request_id,script,voice,body.rate,body.pitch,body.volume,owner=request.state.owner)
         wake.set();return {"id":job["id"],"status":job["status"]}
+
+    if account_mode:
+        @app.get("/api/plans")
+        async def plans():
+            return {"plans":[{"id":name,**rules} for name,rules in billing.PLANS.items()]}
+
+        @app.get("/api/subscription")
+        async def subscription(request:Request):
+            return store.subscription(request.state.owner)
+
+        @app.get("/api/subscription/usage")
+        async def usage_history(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(20,ge=1,le=100)):
+            return store.usage_history(request.state.owner,page,page_size)
+
+        @app.get("/api/subscription/history")
+        async def narration_history(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query(20,ge=1,le=100)):
+            return store.narration_history(request.state.owner,page,page_size)
+
+        @app.post("/api/jobs/batch",status_code=202)
+        async def submit_batch(body:BatchIn,request:Request):
+            owner=request.state.owner
+            if store.subscription(owner)["plan"]!="PRO":
+                raise billing.EntitlementError("Batch generation requires Pro")
+            prepared=[]
+            seen=set()
+            for item in body.items:
+                request_id=str(item.request_id)
+                if request_id in seen: raise HTTPException(422,"Duplicate batch request IDs")
+                seen.add(request_id)
+                try: script=validate_script(item.script)
+                except ValueError as e: raise HTTPException(422,str(e))
+                voice=await require_voice(item.voice_id)
+                prepared.append((request_id,script,voice,item.rate,item.pitch,item.volume))
+            async with admission:
+                additional=0
+                for rid,script,voice,rate,pitch,volume in prepared:
+                    if not store.existing(rid,script,voice["id"],rate,pitch,volume,owner=owner):
+                        additional+=job_reservation(script)
+                if additional: capacity(extra_bytes=additional)
+                jobs=store.submit_batch(prepared,owner=owner)
+            wake.set()
+            return {"items":[{"id":job["id"],"status":job["status"]} for job in jobs]}
 
     @app.get("/api/jobs")
     async def jobs(request:Request,page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=20)):
