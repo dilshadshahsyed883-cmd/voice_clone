@@ -1,0 +1,24 @@
+[Unit]
+Description=Edge TTS Web
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=edgettsweb
+Group=edgettsweb
+WorkingDirectory=/srv/edge-tts-web/current
+EnvironmentFile=/etc/edge-tts-web/edge-tts-web.env
+ExecStart=/srv/edge-tts-web/current/.venv/bin/python -m edge_tts.run
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/edge-tts-web
+
+[Install]
+WantedBy=multi-user.target

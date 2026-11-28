@@ -1,0 +1,31 @@
+# Edge TTS — manual VPS release structure
+
+Parity references: ClipCutter main e9469b58ea69bcf474c830f251b967f2a516f9a7, ClipCutterWeb/deploy/guarded-release.sh, nginx-cutover.sh, host-audit.sh and systemd unit; Concat main concat-web/deploy/RELEASE_GATES.md and concat-web.service. Use their manual exact-main-SHA, isolated release, rollback and separate HTTPS activation pattern. No GitHub Actions SSH, automatic deploy, Docker or Salad GPU.
+
+| Purpose | Edge-only identity |
+| --- | --- |
+| Public host | https://edge.scenebuilder.online |
+| Loopback | 127.0.0.1:18875 (proposed, verify free on VPS before use) |
+| Unit | edge-tts-web.service |
+| User | edgettsweb |
+| Source releases | /srv/edge-tts-web/releases/<40-hex-main-SHA>/edge_tts |
+| Active symlink | /srv/edge-tts-web/current |
+| Private persistent data | /var/lib/edge-tts-web |
+| Environment | /etc/edge-tts-web/edge-tts-web.env (root 0600) |
+| Backups | /var/backups/edge-tts-web |
+| Deploy helper | /usr/local/sbin/edge-tts-web-deploy |
+| Nginx site | /etc/nginx/sites-available/edge-tts-web.conf |
+
+## Gates — intentionally not deployable yet
+
+The backend must provide edge_tts/run.py, add FastAPI/ASGI dependencies, implement /healthz returning exactly {"ok":true,"service":"edge-tts-web"}, and implement the web API contract. Before enabling deployment, backend integration must supply deploy/release-ready.py with --source (offline tests verify API, quotas, no login, same-origin mutation defense, bounded jobs/storage, real file safety) and --offline-state <data-root> (reject pending/processing jobs and unsafe/incompatible database migrations). The guarded helper intentionally checks these files BEFORE host writes. A first deployment or update must also pass source tests; no live backend or test pass is implied. Existing active releases are blocked from staging until the operator drains jobs and stops only Edge; add an atomic drain/maintenance gate before seamless upgrades. Never stop another service. Do not automatically purge or overwrite history, audio, config, releases or cache.
+
+## Manual procedure after backend readiness and owner approval
+
+1. Clone reviewed exact main SHA on VPS; run pinned deploy/host-audit.sh as root (read-only); verify DNS 137.74.162.143, free port 18875, resources, Nginx, existing app/concat/clip sites. If existing edge vhost is present, stop for a reviewed adoption flow instead of overwriting.
+2. Run pinned sudo bash edge_tts/deploy/guarded-release.sh <SHA> bootstrap (isolated dirs, user, env, helper and unit, no service start).
+3. Run sudo /usr/local/sbin/edge-tts-web-deploy <SHA> preflight then stage. Exact main, archive, source tests, per-release venv, backup, atomic symlink, loopback health and direct workspace smoke checks. No public Nginx modification by staging. Failed candidate retained; source symlink restored on failure. Database backup is separate, never silently restored over user data. A stopped prior service remains stopped on rollback.
+4. Separately obtain/verify host-specific TLS certificate; run pinned sudo bash /srv/edge-tts-web/current/edge_tts/deploy/nginx-cutover.sh activate <SHA>. Requires no hostname conflict and verifies DNS/cert/key, loopback identity, HTTPS UI/API and existing app/concat/clip site responses. Rollback only managed Edge site using same activated SHA (marker must match). No Nginx restart, only tested reload.
+5. Verify real live Edge synthesis, playback/download, browser refresh, history, public limits, TLS, health, and other sites. Public history is shared because user requested no username/password. Never store sensitive scripts. No production promotion until all gates pass.
+
+The source code and release scripts in this folder are unexecuted templates pending backend and shell/integration verification. Keep existing GPU image contract unchanged.
