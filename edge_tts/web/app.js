@@ -196,7 +196,21 @@
   }
   $("action-cancel").onclick=()=>$("action-dialog").close();
   $("action-form").onsubmit=async e=>{e.preventDefault();if(!actionHandler)return;$("action-confirm").disabled=true;try{await actionHandler();$("action-dialog").close();}catch(err){$("action-confirm").disabled=false;toast(errorMessage(err));}};
-  function closeMenus(){document.querySelectorAll(".job-menu[open]").forEach(x=>x.open=false);}
+  function closeMenus(except=null){document.querySelectorAll(".job-menu[open]").forEach(x=>{if(x!==except)x.open=false;});}
+  // Native details elements stay open on outside clicks unless explicitly closed.
+  // Capture before delegated controls can rebuild the history list.
+  document.addEventListener("click",e=>{
+    const menu=e.target instanceof Element?e.target.closest(".job-menu"):null;
+    closeMenus(menu);
+  },true);
+  document.addEventListener("keydown",e=>{
+    if(e.key!=="Escape"||$("action-dialog").open)return;
+    const menu=document.querySelector(".job-menu[open]");
+    if(!menu)return;
+    closeMenus();
+    menu.querySelector("summary")?.focus();
+    e.preventDefault();
+  });
   function downloadJob(id){const a=document.createElement("a");a.href="/api/jobs/"+enc(id)+"/download";a.download="";document.body.append(a);a.click();a.remove();}
   async function removeJobs(ids){
     if(ids.length===1)await api("/jobs/"+enc(ids[0]),{method:"DELETE"});else await api("/jobs/bulk-delete",json("POST",{ids}));
