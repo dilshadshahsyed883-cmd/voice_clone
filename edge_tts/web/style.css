@@ -31,3 +31,6 @@
 .voice-controls-dropdown .voice-controls{margin-top:0;padding:12px 14px 5px}
 .voice-controls-dropdown:not([open])>.voice-controls{display:none}
 .voice-controls-dropdown .control-heading{justify-content:flex-end}
+
+/* Missing voice: visually inactive for synthesis, but opens the required selection dialog. */
+button.primary.needs-voice,button.primary.needs-voice:hover:not(:disabled){opacity:.45;cursor:pointer}
