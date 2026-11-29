@@ -86,14 +86,8 @@ def period(db,owner,now=None):
     if db.execute("SELECT 1 FROM manual_payments WHERE account_id=? LIMIT 1",(owner,)).fetchone():
         start,end=free_period(max(row["assigned_at"],prior or row["assigned_at"]),now)
         return "FREE",start,end
-    # Phase 02 fixture compatibility only; v5 migration rejects legacy paid data.
-    start,end=row["paid_start"],row["paid_end"]
-    if row["plan"] in ("PLUS","PRO") and start is not None and end is not None and start<=now<end:
-        return row["plan"],start,end
-    # No unconfirmed paid period ever confers paid privileges. Expired paid periods
-    # fall back to a fresh Free cycle anchored to expiry, not an old quota.
-    anchor=max(row["assigned_at"],end) if end is not None and end<=now else row["assigned_at"]
-    start,end=free_period(anchor,now)
+    # Paid access is exclusively derived from confirmed receipts, never a cached plan.
+    start,end=free_period(row["assigned_at"],now)
     return "FREE",start,end
 
 def effective_plan(db,owner,now=None):

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
@@ -107,7 +108,10 @@ def job_reservation(script):
     return max(JOB_RESERVE, 2*CHUNK_BYTES*count+8*1024**2)
 
 def create_app(data_root=None, public_origin=None, catalog=None, renderer=render_job, previewer=generate_preview, start_worker=True, account_mode=None, account_mailer=None):
-    account_mode = os.environ.get("EDGE_TTS_ACCOUNT_MODE","anonymous") == "registered" if account_mode is None else account_mode
+    if account_mode is None:
+        mode=os.environ.get("EDGE_TTS_ACCOUNT_MODE","anonymous")
+        if mode not in ("anonymous","registered"): raise RuntimeError("Invalid Edge account mode")
+        account_mode=mode=="registered"
     if account_mode and account_mailer is None:
         from .account_mail import smtp_mailer
         account_mailer=smtp_mailer()
@@ -252,6 +256,10 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             os.close(fd)
 
     app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request,error):
+        # Pydantic error input and locations can echo credentials, tokens or private scripts.
+        return JSONResponse({"detail":"Invalid request fields or format"},422,headers={"Cache-Control":"no-store"})
     @app.exception_handler(Missing)
     async def missing(request,e): return JSONResponse({"detail":str(e)},404)
     @app.exception_handler(Conflict)
@@ -300,6 +308,9 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             expire_audio()
         response=await call_next(request)
         response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        response.headers["Permissions-Policy"]="camera=(), microphone=(), geolocation=()"
+        if origin.startswith("https://"): response.headers["Strict-Transport-Security"]="max-age=31536000"
         response.headers["Referrer-Policy"]="no-referrer"
         response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         if request.url.path in ("/","/account","/generate") or request.url.path.startswith("/admin") or request.url.path.startswith(("/api/","/s/")): response.headers["Cache-Control"]="no-store"

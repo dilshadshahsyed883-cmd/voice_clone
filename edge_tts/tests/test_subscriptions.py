@@ -20,14 +20,24 @@ PREMIUM={"id":"ja-JP-NanamiNeural","name":"Nanami","locale":"ja-JP","language":"
 def uid(): return uuid.uuid4().hex
 def epoch(y,m,d): return int(datetime(y,m,d,tzinfo=timezone.utc).timestamp())
 
+def fixture_receipt(db,owner,plan,anchor):
+    # Create an explicit receipt fixture, not a cached paid-plan flag.
+    admin="acct-fixture-admin"
+    db.execute("""INSERT OR IGNORE INTO accounts(id,email,name,password_hash,role,created_at,verified_at,referral_code)
+        VALUES(?,?,?,?,?,?,?,?)""",(admin,"fixture-admin@example.com","Fixture admin","fixture-only","admin",anchor,anchor,"EDGEFIXTUREADMIN"))
+    db.execute("INSERT OR IGNORE INTO account_subscriptions(account_id,assigned_at) VALUES(?,?)",(admin,anchor))
+    end=billing.month_at(anchor,1)
+    db.execute("""INSERT INTO manual_payments(id,account_id,plan,amount_pkr,method,reference,status,confirmed_by,confirmed_at,period_start,period_end,access_end)
+        VALUES(?,?,?,?,?,?,'confirmed',?,?,?,?,?)""",(uid(),owner,plan,billing.PLANS[plan]["price_pkr"],"bank","FIX-"+uid(),admin,anchor,anchor,end,end))
+
 def add_account(store, plan="FREE", anchor=None):
     owner="acct-"+uid()
     anchor=billing.timestamp()-10 if anchor is None else anchor
     with store.tx() as db:
         db.execute("""INSERT INTO accounts(id,email,name,password_hash,created_at,verified_at,referral_code)
             VALUES(?,?,?,?,?,?,?)""",(owner,owner+"@example.com","Test","fixture-only",anchor,anchor,"EDGE"+uid()))
-        db.execute("INSERT INTO account_subscriptions(account_id,plan,assigned_at,paid_start,paid_end) VALUES(?,?,?,?,?)",
-                   (owner,plan,anchor,anchor if plan!="FREE" else None,billing.month_at(anchor,1) if plan!="FREE" else None))
+        db.execute("INSERT INTO account_subscriptions(account_id,assigned_at) VALUES(?,?)",(owner,anchor))
+        if plan!="FREE": fixture_receipt(db,owner,plan,anchor)
     return owner
 
 class StoreTests(unittest.TestCase):
@@ -232,8 +242,7 @@ class HttpTests(unittest.TestCase):
                 # Only test fixtures grant entitlement; no customer-facing plan activation.
                 now=billing.timestamp()
                 with app.state.store.tx() as db:
-                    db.execute("UPDATE account_subscriptions SET plan='PRO',paid_start=?,paid_end=? WHERE account_id=?",
-                               (now,billing.month_at(now,1),owner))
+                    fixture_receipt(db,owner,"PRO",now)
                 self.assertEqual(len(c.get("/api/voices").json()["voices"]),2)
                 items=[{**body,"request_id":str(uuid.uuid4()),"script":"short","voice_id":PREMIUM["id"]},
                        {**body,"request_id":str(uuid.uuid4()),"script":"another"}]

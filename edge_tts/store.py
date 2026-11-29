@@ -88,7 +88,7 @@ class Store:
                     raise RuntimeError("Drain jobs before subscription migration")
                 billing.migrate(db)
                 from .manual_payments import migrate as migrate_payments
-                if version<5 and db.execute("SELECT 1 FROM account_subscriptions WHERE plan<>'FREE' OR paid_start IS NOT NULL OR paid_end IS NOT NULL LIMIT 1").fetchone():
+                if db.execute("SELECT 1 FROM account_subscriptions WHERE plan<>'FREE' OR paid_start IS NOT NULL OR paid_end IS NOT NULL LIMIT 1").fetchone():
                     raise RuntimeError("Reconcile staging-only paid entitlements before manual payment migration")
                 migrate_payments(db)
                 from .rewards import migrate as migrate_rewards

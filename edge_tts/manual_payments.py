@@ -26,6 +26,7 @@ def migrate(db):
             reversed_at INTEGER, reversed_by TEXT REFERENCES accounts(id), reversal_reference TEXT,
             UNIQUE(method,reference),
             CHECK((plan='PLUS' AND amount_pkr=500) OR (plan='PRO' AND amount_pkr=1500)))""",
+        """CREATE UNIQUE INDEX IF NOT EXISTS manual_reversal_reference ON manual_payments(method,reversal_reference) WHERE reversal_reference IS NOT NULL""",
         """CREATE INDEX IF NOT EXISTS manual_payment_owner ON manual_payments(account_id,period_start,access_end)""",
         """CREATE TABLE IF NOT EXISTS manual_payment_events(
             id INTEGER PRIMARY KEY AUTOINCREMENT, payment_id TEXT NOT NULL REFERENCES manual_payments(id),
@@ -114,6 +115,8 @@ def reverse(store,actor,payment_id,*,kind,reference):
             if payment["status"]==kind and payment["reversal_reference"]==reference:
                 return dict(payment)
             raise PaymentConflict("Payment already reversed")
+        if db.execute("SELECT 1 FROM manual_payments WHERE method=? AND reversal_reference=? AND id<>?",(payment["method"],reference,payment_id)).fetchone():
+            raise PaymentConflict("Reversal reference has already been recorded")
         access_end=max(payment["period_start"],min(now,payment["access_end"]))
         db.execute("""UPDATE manual_payments SET status=?,access_end=?,reversed_at=?,reversed_by=?,reversal_reference=?
             WHERE id=?""",(kind,access_end,now,actor,reference,payment_id))

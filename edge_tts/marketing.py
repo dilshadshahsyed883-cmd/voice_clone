@@ -107,6 +107,12 @@ def suspend(store,actor,owner,suspended):
         db.execute("UPDATE accounts SET suspended=? WHERE id=?",(int(suspended),owner))
         if suspended:
             db.execute("DELETE FROM account_sessions WHERE account_id=?",(owner,))
+            db.execute("UPDATE jobs SET share_token=NULL WHERE owner_id=?",(owner,))
+            queued=[r[0] for r in db.execute("SELECT id FROM jobs WHERE owner_id=? AND deleted=0 AND status='queued'",(owner,))]
+            for jid in queued:
+                db.execute("UPDATE jobs SET status='failed',error='Account unavailable',updated_at=? WHERE id=?",(datetime.now(timezone.utc).isoformat(),jid))
+                billing.settle(db,jid,False)
+            db.execute("DELETE FROM owner_turns WHERE owner_id=?",(owner,))
         audit(db,actor,("account_suspended:" if suspended else "account_restored:")+owner)
 
 def overview(store,actor):

@@ -19,7 +19,7 @@ def offline(root):
 def source():
     package=Path(__file__).resolve().parents[1]
     # Executed with release-specific Python, disposable test state only.
-    subprocess.run([sys.executable,"-m","unittest","discover","-s",str(package/"tests"),"-p","test_backend.py","-v"],check=True)
+    subprocess.run([sys.executable,"-m","unittest","discover","-s",str(package/"tests"),"-v"],check=True)
     print("BACKEND_SOURCE_GATE=PASS")
 
 if __name__=="__main__":
