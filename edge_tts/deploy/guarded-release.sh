@@ -31,6 +31,13 @@ cleanup(){
   local rc=$?
   trap - EXIT
   if (( PROMOTED == 1 && DONE == 0 )); then
+    if [[ "${ACCOUNT_MODE:-anonymous}" == registered ]]; then
+      systemctl stop edge-tts-web.service || true
+      echo "REGISTERED_PROMOTION_FAILED_SERVICE_STOPPED; MANUAL_RECOVERY_REQUIRED" >&2
+      echo "FAILED_CANDIDATE_RETAINED=$STAGE" >&2
+      rm -rf -- "$WORK"
+      exit "$rc"
+    fi
     if [[ -n "$OLD" && -d "$OLD" ]]; then
       # Never automatically reopen a registered database with a previous release.
       # A registered failure requires manual compatible forward repair; preserve all data.
