@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from .core import split_script, PRODUCTION_CHUNK
+from . import subscriptions as billing
 
 ACTIVE = ("queued", "processing")
 MAX_ACTIVE = 50
@@ -22,14 +23,16 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 class Store:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, account_mode=False, basic_voices=None):
+        self.account_mode=account_mode
+        self.basic_voices=frozenset(billing.BASIC_VOICES if basic_voices is None else basic_voices)
         self.root = Path(root)
         self.path = self.root / "jobs.sqlite3"
         if self.path.is_symlink():
             raise RuntimeError("Unsafe database path")
         with self.tx() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in ((0, 1, 2, 3, 4, 5, 6, 7) if account_mode else (0, 1, 2)):
                 raise RuntimeError("Unsupported Edge database schema")
             db.execute("""CREATE TABLE IF NOT EXISTS jobs(
                 id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
@@ -73,7 +76,28 @@ class Store:
             db.execute("CREATE INDEX IF NOT EXISTS job_expiry ON jobs(status,deleted,expires_at)")
             # Persistent FIFO of waiting owners, not of all submitted jobs.
             db.execute("CREATE TABLE IF NOT EXISTS owner_turns(ticket INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT UNIQUE NOT NULL)")
-            db.execute("PRAGMA user_version=2")
+            if account_mode:
+                from .accounts import migrate
+                if version < 3 and db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]:
+                    raise RuntimeError("Drain anonymous jobs before account migration")
+                migrate(db)
+                # Existing anonymous owners are never claimed by new accounts.
+                if version < 3:
+                    db.execute("UPDATE jobs SET share_token=NULL")
+                if version < 4 and db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND status IN ('queued','processing')").fetchone()[0]:
+                    raise RuntimeError("Drain jobs before subscription migration")
+                billing.migrate(db)
+                from .manual_payments import migrate as migrate_payments
+                if db.execute("SELECT 1 FROM account_subscriptions WHERE plan<>'FREE' OR paid_start IS NOT NULL OR paid_end IS NOT NULL LIMIT 1").fetchone():
+                    raise RuntimeError("Reconcile staging-only paid entitlements before manual payment migration")
+                migrate_payments(db)
+                from .rewards import migrate as migrate_rewards
+                migrate_rewards(db)
+                from .marketing import migrate as migrate_marketing
+                migrate_marketing(db)
+                db.execute("PRAGMA user_version=7")
+            else:
+                db.execute("PRAGMA user_version=2")
 
     @contextmanager
     def tx(self):
@@ -81,6 +105,7 @@ class Store:
         db.row_factory=sqlite3.Row
         try:
             db.execute("PRAGMA busy_timeout=10000")
+            db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
             yield db
@@ -105,7 +130,9 @@ class Store:
             # as tombstones; startup cleanup removes any remaining files.
             cancelled=[r[0] for r in db.execute("SELECT id FROM jobs WHERE deleted=1 AND status='processing'")]
             db.execute("UPDATE jobs SET status='cancelled' WHERE deleted=1 AND status='processing'")
-            for id in cancelled: self._rejoin_after_turn(db,id)
+            for id in cancelled:
+                if self.account_mode: billing.settle(db,id,False)
+                self._rejoin_after_turn(db,id)
             db.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE deleted=0 AND owner_id<>? AND status='processing'",(now(),LEGACY_OWNER))
 
     def get(self, id, *, owner):
@@ -131,24 +158,55 @@ class Store:
             raise Capacity("Global queue is full (50 active narrations)")
 
     def submit(self, request_id, script, voice, rate=0, pitch=0, volume=0, *, owner):
-        request_id=owner+":"+request_id
         with self.tx() as db:
-            old=db.execute("SELECT * FROM jobs WHERE request_id=? AND owner_id=?",(request_id,owner)).fetchone()
-            if old:
-                if old["script"]!=script or old["voice_id"]!=voice["id"] or (old["rate"],old["pitch"],old["volume"])!=(rate,pitch,volume) or old["deleted"]:
-                    raise Conflict("Request ID already used")
-                return dict(old)
-            if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND owner_id<>?",(LEGACY_OWNER,)).fetchone()[0]>=MAX_HISTORY:
-                raise Capacity("History limit reached; delete old narrations")
-            self._check_queue_capacity(db,owner)
-            id=uuid.uuid4().hex
-            title=" ".join(script.split())[:75] or "Narration"
-            stamp=now()
-            db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks,rate,pitch,volume,owner_id)
-                          VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
-                       (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK)),rate,pitch,volume,owner))
-            self._join_turn(db,owner)
-            return dict(db.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone())
+            return self._submit(db,request_id,script,voice,rate,pitch,volume,owner=owner)
+
+    def submit_batch(self, items, *, owner):
+        with self.tx() as db:
+            if not self.account_mode or not billing.PLANS[billing.effective_plan(db,owner)]["batch"]:
+                raise billing.EntitlementError("Batch generation requires Pro")
+            return [self._submit(db,*item,owner=owner) for item in items]
+
+    def _submit(self, db, request_id, script, voice, rate, pitch, volume, *, owner):
+        request_id=owner+":"+request_id
+        old=db.execute("SELECT * FROM jobs WHERE request_id=? AND owner_id=?",(request_id,owner)).fetchone()
+        if old:
+            if old["script"]!=script or old["voice_id"]!=voice["id"] or (old["rate"],old["pitch"],old["volume"])!=(rate,pitch,volume) or old["deleted"]:
+                raise Conflict("Request ID already used")
+            return dict(old)
+        if db.execute("SELECT count(*) FROM jobs WHERE deleted=0 AND owner_id<>?",(LEGACY_OWNER,)).fetchone()[0]>=MAX_HISTORY:
+            raise Capacity("History limit reached; delete old narrations")
+        self._check_queue_capacity(db,owner)
+        id=uuid.uuid4().hex
+        title=" ".join(script.split())[:75] or "Narration"
+        stamp=now()
+        if self.account_mode:
+            billing.reserve(db,owner,id,request_id,len(script),voice["id"],self.basic_voices)
+        db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks,rate,pitch,volume,owner_id)
+                      VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
+                   (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK)),rate,pitch,volume,owner))
+        self._join_turn(db,owner)
+        return dict(db.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone())
+
+    def subscription(self,owner):
+        with self.tx() as db: return billing.summary(db,owner)
+
+    def check_voice(self,owner,voice_id):
+        with self.tx() as db: return billing.check_voice(db,owner,voice_id,self.basic_voices)
+
+    def usage_history(self,owner,page,size):
+        with self.tx() as db: return billing.usage_history(db,owner,page,size)
+
+    def narration_history(self,owner,page,size):
+        with self.tx() as db: return billing.history(db,owner,page,size)
+
+    def delete_archived_history(self,id,owner):
+        with self.tx() as db:
+            row=db.execute("SELECT 1 FROM narration_metadata WHERE job_id=? AND account_id=?",(id,owner)).fetchone()
+            if not row: raise Missing("History record not found")
+            if db.execute("SELECT 1 FROM jobs WHERE id=? AND owner_id=? AND deleted=0 AND status='completed' AND expires_at>?",(id,owner,int(time.time()))).fetchone():
+                raise Conflict("Delete playable audio from recent history first")
+            db.execute("DELETE FROM narration_metadata WHERE job_id=? AND account_id=?",(id,owner))
 
     @staticmethod
     def _join_turn(db,owner):
@@ -183,13 +241,32 @@ class Store:
             db.execute("""INSERT OR IGNORE INTO owner_turns(owner_id)
                 SELECT owner_id FROM jobs WHERE deleted=0 AND owner_id<>? AND status='queued'
                 GROUP BY owner_id ORDER BY MIN(created_at),owner_id""",(LEGACY_OWNER,))
-            row=db.execute("""SELECT j.* FROM owner_turns t JOIN jobs j ON j.owner_id=t.owner_id
-                WHERE j.deleted=0 AND j.owner_id<>? AND j.status='queued'
-                ORDER BY t.ticket,j.created_at,j.id LIMIT 1""",(LEGACY_OWNER,)).fetchone()
+            if self.account_mode:
+                # Bounded ticket bonus prevents starvation of older Free owners.
+                candidates=db.execute("""SELECT t.ticket,j.* FROM owner_turns t JOIN jobs j ON j.owner_id=t.owner_id
+                    WHERE j.deleted=0 AND j.owner_id<>? AND j.status='queued'
+                    ORDER BY t.ticket,j.created_at,j.id""",(LEGACY_OWNER,)).fetchall()
+                ranked=[]
+                for candidate in candidates:
+                    try:
+                        plan=billing.effective_plan(db,candidate["owner_id"])
+                        if plan=="FREE" and candidate["voice_id"] not in self.basic_voices:
+                            raise billing.EntitlementError("Voice requires paid plan")
+                    except billing.EntitlementError:
+                        db.execute("UPDATE jobs SET status='failed',error='Account or voice unavailable',updated_at=? WHERE id=?",(now(),candidate["id"]))
+                        billing.settle(db,candidate["id"],False)
+                        continue
+                    ranked.append((candidate["ticket"]-billing.PLANS[plan]["priority"],candidate["ticket"],candidate["created_at"],candidate["id"],candidate))
+                row=min(ranked,key=lambda item:item[:4])[-1] if ranked else None
+            else:
+                row=db.execute("""SELECT j.* FROM owner_turns t JOIN jobs j ON j.owner_id=t.owner_id
+                    WHERE j.deleted=0 AND j.owner_id<>? AND j.status='queued'
+                    ORDER BY t.ticket,j.created_at,j.id LIMIT 1""",(LEGACY_OWNER,)).fetchone()
             if row:
                 db.execute("DELETE FROM owner_turns WHERE owner_id=?",(row["owner_id"],))
                 db.execute("UPDATE jobs SET status='processing',error='',updated_at=? WHERE id=?",(now(),row["id"]))
-                return dict(row)
+                result=dict(row); result.pop("ticket",None)
+                return result
             return None
 
     def progress(self,id,done,total):
@@ -203,20 +280,27 @@ class Store:
 
     def finish(self,id,duration):
         with self.tx() as db:
-            changed=db.execute("UPDATE jobs SET status='completed',duration_seconds=?,completed_chunks=total_chunks,error='',updated_at=?,expires_at=? WHERE id=? AND deleted=0 AND status='processing'",(duration,now(),int(time.time())+AUDIO_TTL_SECONDS,id))
+            eligible=db.execute("SELECT 1 FROM jobs WHERE id=? AND deleted=0 AND status='processing'",(id,)).fetchone()
+            if not eligible: return
+            ttl=billing.completed(db,id) if self.account_mode else AUDIO_TTL_SECONDS
+            changed=db.execute("UPDATE jobs SET status='completed',duration_seconds=?,completed_chunks=total_chunks,error='',updated_at=?,expires_at=? WHERE id=? AND deleted=0 AND status='processing'",(duration,now(),int(time.time())+ttl,id))
             if changed.rowcount: self._rejoin_after_turn(db,id)
 
     def fail(self,id,message):
         with self.tx() as db:
             changed=db.execute("UPDATE jobs SET status='failed',error=?,updated_at=? WHERE id=? AND deleted=0 AND status='processing'",(message[:500],now(),id))
-            if changed.rowcount: self._rejoin_after_turn(db,id)
+            if changed.rowcount:
+                if self.account_mode: billing.settle(db,id,False)
+                self._rejoin_after_turn(db,id)
 
     def retry(self,id,*,owner):
         with self.tx() as db:
-            row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
+            row=db.execute("SELECT * FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
             if not row: raise Missing("Narration not found")
             if row["status"]!="failed": raise Conflict("Only failed jobs can be retried")
             self._check_queue_capacity(db,owner)
+            if self.account_mode:
+                billing.reserve(db,owner,id,row["request_id"],len(row["script"]),row["voice_id"],self.basic_voices,retry=True)
             db.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE id=?",(now(),id))
             self._join_turn(db,owner)
 
@@ -225,6 +309,7 @@ class Store:
             row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
             if not row: raise Missing("Narration not found")
             db.execute("UPDATE jobs SET title=?,updated_at=? WHERE id=? AND owner_id=? AND deleted=0",(title,now(),id,owner))
+            if self.account_mode: db.execute("UPDATE narration_metadata SET title=? WHERE job_id=? AND account_id=?",(title,id,owner))
 
     def delete(self,ids,*,owner):
         with self.tx() as db:
@@ -234,6 +319,9 @@ class Store:
                 row=db.execute("SELECT status FROM jobs WHERE id=? AND owner_id=? AND deleted=0",(id,owner)).fetchone()
                 if not row: raise Missing("Narration not found")
                 if row["status"]=="processing": processing.append(id)
+                elif self.account_mode: billing.settle(db,id,False)
+            if self.account_mode:
+                db.executemany("DELETE FROM narration_metadata WHERE job_id=? AND account_id=?",[(id,owner) for id in ids])
             db.executemany("UPDATE jobs SET deleted=1,deleted_at=?,share_token=NULL,script='',title='',error='' WHERE id=? AND owner_id=?",[(now(),id,owner) for id in ids])
             db.execute("""DELETE FROM owner_turns WHERE owner_id=? AND NOT EXISTS(
                 SELECT 1 FROM jobs WHERE owner_id=? AND deleted=0 AND status='queued')""",(owner,owner))
@@ -243,12 +331,15 @@ class Store:
     def finish_cancel(self,id):
         with self.tx() as db:
             changed=db.execute("UPDATE jobs SET status='cancelled' WHERE id=? AND deleted=1 AND status='processing'",(id,))
-            if changed.rowcount: self._rejoin_after_turn(db,id)
+            if changed.rowcount:
+                if self.account_mode: billing.settle(db,id,False)
+                self._rejoin_after_turn(db,id)
 
     def expire_completed(self, timestamp=None):
         """Atomically hide expired audio and revoke public shares before file cleanup."""
         timestamp=int(time.time() if timestamp is None else timestamp)
         with self.tx() as db:
+            if self.account_mode: db.execute("DELETE FROM narration_metadata WHERE expires_at<=?",(timestamp,))
             ids=[r[0] for r in db.execute("SELECT id FROM jobs WHERE deleted=0 AND status='completed' AND owner_id<>? AND expires_at IS NOT NULL AND expires_at<=?",(LEGACY_OWNER,timestamp))]
             db.executemany("UPDATE jobs SET deleted=1,deleted_at=?,share_token=NULL,script='',title='',error='' WHERE id=? AND deleted=0 AND status='completed'",[(now(),id) for id in ids])
             return ids

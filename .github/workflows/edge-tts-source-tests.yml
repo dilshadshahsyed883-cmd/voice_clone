@@ -14,7 +14,7 @@ permissions:
   contents: read
 jobs:
   source:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -30,8 +30,18 @@ jobs:
         run: |
           python -m compileall -q edge_tts
           node --check edge_tts/web/app.js
+          node --check edge_tts/web/account.js
+          node --check edge_tts/web/finance.js
+          node --check edge_tts/web/admin.js
+          node --check edge_tts/web/landing.js
           for script in edge_tts/deploy/*.sh; do bash -n "$script"; done
       - name: Offline engine and backend tests
         run: python -m unittest discover -s edge_tts/tests -v
+      - name: Install Chromium browser test runner
+        run: |
+          python -m pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium
+      - name: Registered and anonymous Chromium smoke tests
+        run: PYTHONPATH="$PWD" python edge_tts/tests/browser_smoke.py
       - name: Release source gate
         run: PYTHONPATH="$PWD" python edge_tts/deploy/release-ready.py --source

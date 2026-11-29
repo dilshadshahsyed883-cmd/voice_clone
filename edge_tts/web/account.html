@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Edge TTS — Account</title><link rel="stylesheet" href="/static/style.css?v=user-ui-5"><link rel="stylesheet" href="/static/workspace.css?v=5"><script defer src="/static/account.js?v=admin-6"></script></head>
+<body class="account-page"><header class="top"><a class="brand" href="/">≋ Edge TTS</a><span class="top-spacer"></span><span id="header-plan" class="muted" hidden></span><button id="account-theme" class="icon-btn" type="button" aria-label="Toggle color theme">☾</button></header>
+<div id="account-layout" class="account-layout">
+<nav id="workspace-navigation" class="navigation" aria-label="Workspace" hidden>
+<div class="nav-label">Workspace</div>
+<a class="workspace-nav-item" href="/">Voice Generator</a>
+<a class="workspace-nav-item" data-workspace-tab="subscription" href="/account?tab=subscription">Subscription</a>
+<a class="workspace-nav-item" data-workspace-tab="rewards" href="/account?tab=rewards">Refer &amp; Earn</a>
+<a class="workspace-nav-item" data-workspace-tab="settings" href="/account?tab=settings">Settings</a>
+<section class="support-card"><h2>Need help?</h2><a class="support-whatsapp" href="https://wa.me/923442277804" target="_blank" rel="noopener noreferrer">WhatsApp Support</a><p class="support-number">+92 344 2277804</p></section></nav>
+<main class="account-content">
+<section id="profile" hidden>
+<section id="view-subscription" data-workspace-view hidden>
+<div class="workspace-heading"><div><h1>Subscription</h1><p>Manage your monthly plan and character allowance.</p></div><button id="refresh-subscription" type="button">Refresh</button></div>
+<div class="workspace-panel"><div class="workspace-heading"><div><p class="muted">Current plan</p><h2 id="plan"></h2></div><span id="billing-cycle" class="muted"></span></div><div id="usage" class="usage-grid"></div><progress id="usage-progress" max="100" value="0" aria-label="Monthly character usage"></progress><p id="quota-note" class="muted"></p><p id="scheduled-plan"></p></div>
+<h2 class="workspace-section-title">Monthly plans</h2><div id="plan-grid" class="plan-grid"></div>
+<div class="workspace-panel"><h2>Manual payments</h2><p>Contact WhatsApp to buy, renew, change or cancel. No automatic renewal or online checkout.</p><a class="support-whatsapp buy-button" href="https://wa.me/923442277804" target="_blank" rel="noopener noreferrer">WhatsApp · +92 344 2277804</a><p class="muted">Your plan is activated only after an administrator confirms receipt of payment.</p></div>
+<div class="workspace-panel"><h2>Payment history</h2><div class="table-scroll"><table><thead><tr><th>Plan</th><th>Amount</th><th>Status</th><th>Confirmed</th><th>Period end</th></tr></thead><tbody id="payment-history"></tbody></table></div></div>
+<details class="workspace-panel"><summary>Character usage history</summary><div class="table-scroll"><table><thead><tr><th>Date</th><th>Plan</th><th>Characters</th><th>Status</th></tr></thead><tbody id="usage-history"></tbody></table></div><div class="workspace-row"><button id="usage-prev" type="button" disabled>Previous</button><span id="usage-page">1</span><button id="usage-next" type="button" disabled>Next</button></div></details>
+<p id="subscription-message" role="status"></p>
+</section>
+<section id="view-rewards" data-workspace-view hidden>
+<div class="workspace-heading"><div><h1>Refer &amp; Earn</h1><p>Invite friends, join the affiliate program and manage earnings.</p></div><button id="refresh-rewards" type="button">Refresh</button></div>
+<div class="workspace-tabs" role="tablist" aria-label="Reward sections"><button type="button" id="reward-tab-referral" data-reward-tab="referral" role="tab" aria-selected="true" aria-controls="reward-referral">Referrals</button><button type="button" id="reward-tab-affiliate" data-reward-tab="affiliate" role="tab" aria-selected="false" aria-controls="reward-affiliate">Affiliate</button><button type="button" id="reward-tab-wallet" data-reward-tab="wallet" role="tab" aria-selected="false" aria-controls="reward-wallet">Wallet</button></div>
+<section id="reward-referral" class="workspace-panel" role="tabpanel" aria-labelledby="reward-tab-referral">
+<h2>Your referral link</h2><p id="referral" class="muted"></p><div class="copy-row"><input id="ref-link" readonly aria-label="Referral link"><button id="copy-ref" type="button">Copy</button></div><div id="ref-stats" class="usage-grid"></div><p>Earn Rs. 100 per confirmed Plus payment or Rs. 300 per confirmed Pro payment. Referred new users receive 2,000 bonus characters after email verification.</p><p class="muted">Commissions are subject to review, eligibility and refund reversals.</p></section>
+<section id="reward-affiliate" class="workspace-panel" role="tabpanel" aria-labelledby="reward-tab-affiliate" hidden>
+<h2>Affiliate program</h2><p id="affiliate-status" class="muted"></p><div id="affiliate-link-row" class="copy-row" hidden><input id="affiliate-link" readonly aria-label="Affiliate link"><button id="copy-aff" type="button">Copy</button></div><div id="affiliate-stats" class="usage-grid"></div><form id="affiliate-form" class="workspace-form" hidden><h2>Apply for approval</h2><label for="channel">Channel / platform</label><input id="channel" required maxlength="100"><label for="profile-url">HTTPS profile URL</label><input id="profile-url" type="url" required maxlength="500"><label for="contact">Contact details</label><input id="contact" required maxlength="200"><button class="primary" type="submit">Submit application</button></form></section>
+<section id="reward-wallet" role="tabpanel" aria-labelledby="reward-tab-wallet" hidden>
+<div class="workspace-panel"><h2>Wallet balance</h2><div id="wallet-stats" class="usage-grid"></div><p id="wallet-deficit" class="inline-error" hidden></p></div>
+<div class="workspace-panel"><h2>Request withdrawal</h2><form id="withdrawal-form" class="workspace-form"><label for="withdrawal-amount">Amount (PKR, minimum Rs. 500)</label><input id="withdrawal-amount" type="number" min="500" max="1000000" step="1" required><label for="withdrawal-method">Payout method</label><select id="withdrawal-method"><option value="bank">Bank transfer</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option></select><button type="submit" class="primary">Request withdrawal</button></form><p class="muted">Arrange payout details privately on WhatsApp with your withdrawal ID. Approval is not payment.</p></div>
+<div class="workspace-panel"><h2>Withdrawal history</h2><div class="table-scroll"><table><thead><tr><th>Withdrawal ID</th><th>Amount</th><th>Method</th><th>Status</th></tr></thead><tbody id="withdrawals"></tbody></table></div></div></section>
+<p id="rewards-message" role="status"></p></section>
+<section id="view-settings" data-workspace-view hidden><div class="workspace-heading"><div><h1>Settings</h1><p>Manage your account and security.</p></div></div>
+<div class="workspace-panel"><h2>Profile</h2><p id="identity" class="muted"></p><form id="profile-form" class="workspace-form"><label for="profile-name">Name</label><input id="profile-name" required maxlength="100" autocomplete="name"><label for="profile-email">Verified email</label><input id="profile-email" type="email" readonly><button type="submit" class="primary">Save profile</button></form></div>
+<div class="workspace-panel"><h2>Password &amp; security</h2><p>Change your password using a one-time verification code sent to your registered email. Password changes sign out every device.</p><button id="send-password-code" type="button">Send password reset code</button><form id="change-password" class="workspace-form" hidden><label for="password-code">Email verification code</label><input id="password-code" required minlength="43" maxlength="43" autocomplete="one-time-code"><label for="new-password">New password (12–128 characters)</label><input id="new-password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"><button type="submit" class="primary">Change password</button></form><div class="workspace-row"><button id="logout" type="button">Log out</button><button id="logout-all" type="button" class="danger">Log out all devices</button></div></div>
+<p id="settings-message" role="status"></p><p><a id="finance-link" href="/admin" hidden>Admin workspace</a></p>
+</section></section>
+<section id="auth"><h1 id="heading">Sign in</h1><p id="attribution-note" hidden></p><nav aria-label="Account actions"><button data-mode="login">Sign in</button><button data-mode="register">Register</button><button data-mode="verify">Verify email</button><button data-mode="recover">Recover password</button></nav>
+<form id="form">
+<div id="name-row" hidden><label for="name">Name</label><input id="name" maxlength="100" autocomplete="name"></div>
+<div id="email-row"><label for="email">Email</label><input id="email" type="email" maxlength="254" autocomplete="email"></div>
+<div id="password-row"><label for="password">Password</label><input id="password" type="password" maxlength="128" autocomplete="current-password"></div>
+<div id="otp-row"><label for="otp">Authenticator code (administrators only)</label><input id="otp" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div>
+<div id="remember-row"><label><input type="checkbox" id="remember"> Remember me</label></div>
+<div id="token-row" hidden><label for="token">One-time code from email</label><input id="token" maxlength="43" autocomplete="one-time-code"></div>
+<button type="submit" class="primary" id="submit">Sign in</button>
+<button type="button" id="request" hidden>Send another code</button>
+</form></section>
+<p id="message" role="status" aria-live="polite"></p></main></div></body></html>

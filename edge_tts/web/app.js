@@ -286,14 +286,88 @@
     const controls={...state.controls};
     if(!pendingSubmission||pendingSubmission.script!==script||pendingSubmission.voice_id!==voice_id||Object.keys(controls).some(k=>pendingSubmission[k]!==controls[k]))pendingSubmission={script,voice_id,...controls,request_id:crypto.randomUUID()};
     state.submitting=true;updateEditor();
-    try{await api("/jobs",json("POST",pendingSubmission));pendingSubmission=null;if($("script").value===script)$("script").value="";state.page=1;state.selected.clear();switchTab("history");toast("Narration queued.");}catch(e){toast("Submission not confirmed: "+errorMessage(e));}finally{state.submitting=false;updateEditor();}
+    try{await api("/jobs",json("POST",pendingSubmission));pendingSubmission=null;if($("script").value===script)$("script").value="";state.page=1;state.selected.clear();switchTab("history");toast("Narration queued.");if(registered)refreshEntitlement();}catch(e){toast("Submission not confirmed: "+errorMessage(e));}finally{state.submitting=false;updateEditor();}
   };
   function applyTheme(theme){document.documentElement.dataset.theme=theme;$("theme").textContent=theme==="dark"?"☀":"☾";}
   try{applyTheme(localStorage.getItem("edge-theme")||"light");}catch(_){applyTheme("light");}
   $("theme").onclick=()=>{const next=document.documentElement.dataset.theme==="dark"?"light":"dark";applyTheme(next);try{localStorage.setItem("edge-theme",next);}catch(_){}};
   showControls();updateEditor();
+  let registered=false, entitlement=null, entitlementBusy=false, archivePage=1, batchPending=null, batchBusy=false;
+  const formatChars=n=>Number(n).toLocaleString();
+  async function refreshEntitlement(){
+    if(!registered||entitlementBusy)return;
+    entitlementBusy=true;
+    try{
+      const next=await api("/subscription");
+      const previous=entitlement?.plan;
+      entitlement=next;
+      $("account-link").textContent=next.plan+" · My account";
+      $("generator-quota").textContent=next.characters_remaining===null?"Unlimited · fair use":formatChars(next.characters_remaining)+" characters remaining";
+      $("generator-quota").hidden=false;
+      $("batch-open").hidden=!next.batch_generation;
+      $("extended-history").hidden=!next.history_days;
+      $("retention-notice").textContent="Generated audio is automatically deleted after "+next.audio_retention_hours+" hours. Please download and save your files.";
+      if(previous&&previous!==next.plan){await loadCatalog();if(state.voice&&!voiceById(state.voice)){state.voice="";showVoice();}}
+    }catch(e){$("generator-quota").textContent="Usage unavailable";}finally{entitlementBusy=false}
+  }
+  async function loadArchive(page=archivePage){
+    if(!registered||!entitlement?.history_days)return;
+    try{
+      const result=await api("/subscription/history?page="+page);
+      archivePage=result.page;
+      const list=$("archive-list");list.replaceChildren();
+      for(const item of result.items){
+        const row=document.createElement("div");row.className="archive-record";
+        const name=document.createElement("strong");name.textContent=item.title;
+        const meta=document.createElement("p");meta.className="muted";meta.textContent=formatChars(item.characters)+" characters · "+new Date(item.completed_at*1000).toLocaleString();
+        row.append(name,meta);
+        if(item.audio_available){const link=document.createElement("a");link.href="/api/jobs/"+enc(item.job_id)+"/download";link.textContent="Download MP3";row.append(link);}
+        else{
+          const note=document.createElement("span");note.className="muted";note.textContent="Audio expired";row.append(note);
+          const remove=document.createElement("button");remove.type="button";remove.textContent="Delete record";remove.onclick=async()=>{if(!window.confirm("Delete this history record? Character usage will not change."))return;try{await api("/subscription/history/"+enc(item.job_id),{method:"DELETE"});await loadArchive(archivePage);}catch(e){toast(errorMessage(e));}};row.append(remove);
+        }
+        list.append(row);
+      }
+      if(!result.items.length){const p=document.createElement("p");p.className="muted";p.textContent="No history records on this page.";list.append(p);}
+      $("archive-page").textContent=String(archivePage);$("archive-prev").disabled=archivePage<=1;$("archive-next").disabled=!result.has_more;
+    }catch(e){$("archive-list").textContent=errorMessage(e);}
+  }
+  $("extended-history").addEventListener("toggle",()=>{if($("extended-history").open)loadArchive(1)});
+  $("archive-prev").onclick=()=>loadArchive(Math.max(1,archivePage-1));
+  $("archive-next").onclick=()=>loadArchive(archivePage+1);
+  function addBatchScript(value=""){
+    const list=$("batch-scripts");if(list.children.length>=10)return;
+    const row=document.createElement("div");row.className="batch-script";
+    const input=document.createElement("textarea");input.maxLength=20000;input.rows=4;input.required=true;input.placeholder="Narration script";input.setAttribute("aria-label","Batch narration script");input.value=value;
+    const remove=document.createElement("button");remove.type="button";remove.textContent="Remove";remove.onclick=()=>{if(!batchBusy&&list.children.length>1){row.remove();$("batch-add").disabled=false}};
+    row.append(input,remove);list.append(row);$("batch-add").disabled=list.children.length>=10;
+  }
+  $("batch-open").onclick=()=>{
+    if(!entitlement?.batch_generation)return;
+    if(!voiceById(state.voice)){switchTab("settings");openVoicePicker(true);return}
+    $("batch-voice").textContent="Voice: "+voiceById(state.voice).name;
+    if(!$("batch-scripts").children.length)addBatchScript($("script").value);
+    $("batch-dialog").showModal();
+  };
+  $("batch-add").onclick=()=>{if(!batchBusy)addBatchScript()};
+  $("batch-cancel").onclick=()=>{if(!batchBusy)$("batch-dialog").close()};
+  $("batch-dialog").addEventListener("cancel",e=>{if(batchBusy)e.preventDefault()});
+  $("batch-form").onsubmit=async e=>{
+    e.preventDefault();if(batchBusy||state.submitting||!entitlement?.batch_generation)return;
+    if(!voiceById(state.voice)){toast("Choose a voice first.");return}
+    const fields=[...$("batch-scripts").querySelectorAll("textarea")],scripts=fields.map(x=>x.value.trim());
+    if(!scripts.length||scripts.length>10||scripts.some(x=>!x||Array.from(x).length>20000)){$("batch-message").textContent="Enter 1–10 valid scripts.";return}
+    const controls={...state.controls},key=JSON.stringify([scripts,state.voice,controls]);
+    if(!batchPending||batchPending.key!==key)batchPending={key,items:scripts.map(script=>({script,voice_id:state.voice,...controls,request_id:crypto.randomUUID()}))};
+    batchBusy=true;state.submitting=true;updateEditor();$("batch-submit").disabled=true;$("batch-add").disabled=true;fields.forEach(f=>f.disabled=true);
+    try{
+      const result=await api("/jobs/batch",json("POST",{items:batchPending.items}));
+      batchPending=null;$("batch-scripts").replaceChildren();$("batch-dialog").close();state.page=1;state.selected.clear();switchTab("history");toast(result.items.length+" narrations queued.");await refreshEntitlement();
+    }catch(err){$("batch-message").textContent="Submission not confirmed: "+errorMessage(err);}
+    finally{batchBusy=false;state.submitting=false;updateEditor();$("batch-submit").disabled=false;$("batch-add").disabled=$("batch-scripts").children.length>=10;fields.forEach(f=>f.disabled=false);}
+  };
   // Obtain the secure cookie before making any private API requests.
-  api("/session").then(()=>Promise.allSettled([loadPrefs(),loadCatalog()])).catch(e=>{
+  api("/session").then(session=>{if(session.mode==="registered"){if(!session.ok){window.location.replace("/account"+window.location.search);return;} registered=true;document.documentElement.classList.add("registered-workspace");$("registered-nav").hidden=false;api("/marketing/banner").then(d=>{if(d.banner){const el=$("generator-promotion");el.textContent=d.banner.text;el.href=d.banner.destination;el.hidden=false;}}).catch(()=>{});$("edge-nav").textContent="Voice Generator";$("account-link").hidden=false;refreshEntitlement();setInterval(()=>{if(!document.hidden)refreshEntitlement()},10000);}return Promise.allSettled([loadPrefs(),loadCatalog()]);}).catch(e=>{
     state.prefsReady=false;showControls();updateEditor();connection("Workspace unavailable");
     $("settings-error").textContent="Workspace unavailable. Reload to retry: "+errorMessage(e);
     $("settings-error").hidden=false;

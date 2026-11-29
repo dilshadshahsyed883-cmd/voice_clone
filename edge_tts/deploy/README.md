@@ -35,3 +35,8 @@ Schema v2 isolates browser workspaces. Drain all jobs, retain pre-migration back
 
 ## Dependency reuse (owner approved)
 For an unchanged requirements.txt and identical isolated system Python version, the deploy helper copies installed site-packages from the current release into a fresh release-specific venv, with its own interpreter entry points. No previous-release venv symlink or shared mutable installed packages; the previous release remains rollback-ready and independent. It rejects unsafe permissions, symlinks, incompatible Python and old-release references in path files. pip check and an offline requirements resolution must succeed before reuse, followed by every existing source gate. Changed requirements or any failed reuse check trigger a clean candidate venv and a normal install with an Edge-only persistent pip download cache at /srv/edge-tts-web/pip-cache (edgettsweb:700, outside live data and release directories). Cache is not automatically purged; it does not count against the user audio admission budget. A successful copy prints DEPENDENCIES_REUSED=PASS; fresh installation prints DEPENDENCIES_FRESH_INSTALL=PASS. Update the installed guarded helper from the exact reviewed main SHA before preflight. Queue drain, backup, tests, rollback and Nginx policy are unchanged. No service is deployed by CI.
+
+
+## Registered-mode SaaS release hold
+
+The existing helper and environment validator are anonymous-mode tools. They are not approved for registered schema 7 cutover. See ../SECURITY_RELEASE_AUDIT.md for Phase 07 remediation and mandatory Phase 08 gates. Do not enable the registered mode on the live data root using the current helper.
