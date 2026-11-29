@@ -32,6 +32,14 @@ cleanup(){
   trap - EXIT
   if (( PROMOTED == 1 && DONE == 0 )); then
     if [[ -n "$OLD" && -d "$OLD" ]]; then
+      # Never automatically reopen a registered database with a previous release.
+      # A registered failure requires manual compatible forward repair; preserve all data.
+      if [[ -f "$DATA/jobs.sqlite3" ]] && python3 -c 'import sqlite3,sys; db=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True); sys.exit(0 if db.execute("PRAGMA user_version").fetchone()[0]>=3 else 1)' "$DATA/jobs.sqlite3"; then
+        systemctl stop edge-tts-web.service || true
+        echo "REGISTERED_SCHEMA_ROLLBACK_BLOCKED_SERVICE_STOPPED" >&2
+        rm -rf -- "$WORK"
+        exit "$rc"
+      fi
       # v2 private data must never be served by a pre-isolation binary.
       if [[ -f "$DATA/jobs.sqlite3" ]] && python3 -c 'import sqlite3,sys; db=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True); sys.exit(0 if db.execute("PRAGMA user_version").fetchone()[0]>=2 else 1)' "$DATA/jobs.sqlite3"; then
         if [[ ! -f "$OLD/edge_tts/sessions.py" ]]; then
@@ -117,6 +125,10 @@ cmp -s "$UNIT" "$SRC/deploy/edge-tts-web.service" || fail 'Unit changed; review 
 [[ -f "$HELPER" && ! -L "$HELPER" && "$(stat -c '%U:%a' "$HELPER")" == root:750 ]] || fail 'Private deploy helper missing'
 cmp -s "$HELPER" "$SRC/deploy/guarded-release.sh" || fail 'Installed helper differs from approved source; review and update separately'
 PORT="$(python3 "$SRC/deploy/check-env.py")"
+ACCOUNT_MODE="$(python3 "$SRC/deploy/check-env.py" --mode)"
+if [[ "$ACCOUNT_MODE" == registered ]]; then
+  python3 "$SRC/deploy/check-env.py" --approve-sha "$SHA" >/dev/null || fail "Registered release not authorized"
+fi
 if [[ -L "$ROOT/current" ]]; then
   OLD="$(readlink -f "$ROOT/current")"
   [[ "$OLD" =~ ^/srv/edge-tts-web/releases/[0-9a-f]{40}$ && -d "$OLD" ]] || fail 'Unexpected current release'
@@ -132,7 +144,7 @@ if [[ "$MODE" == stage && "$WAS_ACTIVE" == 1 ]]; then
   fail "Drain Edge jobs and stop only edge-tts-web.service before staging; active upgrade gate pending backend integration"
 fi
 if [[ "$MODE" == stage && ( -n "$OLD" || -e "$DATA/jobs.sqlite3" || -L "$DATA/jobs.sqlite3" ) ]]; then
-  python3 "$SRC/deploy/release-ready.py" --offline-state "$DATA" || fail "Existing job state not safe for release"
+  python3 "$SRC/deploy/release-ready.py" --offline-state "$DATA" --account-mode "$ACCOUNT_MODE" || fail "Existing job state not safe for release"
 fi
 echo "PREFLIGHT=PASS SHA=$SHA ARCHIVE_SHA256=$DIGEST"
 if [[ "$MODE" == preflight ]]; then DONE=1; exit 0; fi
@@ -223,6 +235,17 @@ curl -fsS --max-time 5 "$BASE/healthz" | python3 -c 'import json,sys; sys.exit(0
 for p in /static/app.js /static/style.css; do
   [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BASE$p")" == 200 ]] || fail "Workspace route failed: $p"
 done
+if [[ "$ACCOUNT_MODE" == registered ]]; then
+  # Do not generate real accounts or send real email in an unattended probe.
+  curl -fsS --max-time 5 "$BASE/api/session" | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x=={"ok":False,"mode":"registered","account":None}'
+  for p in /account /pricing /refer /affiliate /api/plans /api/payment/contact; do
+    [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BASE$p")" == 200 ]] || fail "Public route failed: $p"
+  done
+  for p in /api/preferences /api/jobs /api/subscription /api/voices /api/account/me /api/admin/overview /admin; do
+    [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BASE$p")" == 401 ]] || fail "Private route exposed: $p"
+  done
+  echo 'REGISTERED_UNAUTHENTICATED_PROBE=PASS; AUTHENTICATED_HTTPS_ACCEPTANCE_REQUIRED'
+else
 # Local HTTP cannot accept a Secure browser cookie. Acquire a signed cookie
 # explicitly for this loopback probe; never relax Secure in the application.
 COOKIE="$(curl -fsS --max-time 5 -D - -o /dev/null "$BASE/api/session" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-edge_session=[^;]*\).*/\1/p')"
@@ -232,6 +255,7 @@ for p in /api/preferences /api/jobs; do
   [[ "$(curl -sS --max-time 5 -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' "$BASE$p")" == 200 ]] || fail "Private route failed: $p"
 done
 unset COOKIE
+fi
 systemctl is-active --quiet edge-tts-web.service
 DONE=1
 echo "STAGED_SHA=$SHA BACKUP=$BACKUP PUBLIC_NGINX=UNCHANGED"
