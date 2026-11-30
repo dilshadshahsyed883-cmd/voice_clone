@@ -1,2 +1,3 @@
-# voice-studio-omnivoice-runtime
-Self-contained GPU runtime for OmniVoice multilingual voice cloning and TTS, built for Docker/GHCR deployment and remote Voice Studio workers.
+# Voice Clone
+
+Single main branch for Edge TTS, OmniVoice web control, OmniVoice GPU and Chatterbox Turbo GPU candidate. See docs/SHARED_SALAD_ARCHITECTURE.md for independent manual builds and deployment gates.

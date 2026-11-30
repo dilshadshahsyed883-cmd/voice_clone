@@ -1,16 +1,13 @@
-# Shared Salad container architecture — Voice Clone
+# Voice Clone main-branch architecture
 
-Applies to `dilshadshahsyed883-cmd/voice_clone` branch `main` (index). This is the **repository index** branch, not a GPU image-publishing runtime. Model code stays on independent engine/build branches; merging into main is not required.
+All source is consolidated on main: edge_tts/ (Edge web), omnivoice/ (web control), omnivoice_gpu/ (OmniVoice image), chatterbox_turbo/ (candidate image). GPU workflows use independent contexts and immutable SHA tags, manual dispatch on main only. Neither workflow updates Salad, VPS, secrets, or existing images automatically. No :latest tag is written.
 
-**Fixed architecture:** Imagen, HeyGen and Voice Clone are **three separate repositories**, each with its **one existing VPS_1 web control** and **one existing Salad GPU container**. The Voice Clone control and Salad container are stable across all Voice Clone model branches. Never create new controls/containers for a model, cross-connect projects or move their user jobs/media.
+Existing stable deployment slots remain unchanged. The staged dual-worker configuration is not authorization to create or switch containers. Chatterbox is a candidate, not production-ready. Complete build, API compatibility, real GPU inference and explicit deployment approval first. Keep the previous verified digest for rollback.
 
-**Switch mode:** After publishing and real-GPU functional validation, finish active jobs and *explicitly* replace **only the Docker image reference** in the *existing Voice Clone Salad container*. Keep current network URL, TCP port 8000, authenticated secrets, GPU/CPU/memory resources, persistent storage, job history and VPS controls. Check API and adapter compatibility: Qwen and OmniVoice job endpoints/payloads differ, so an adapter or matching implementation must pass before a user-facing model switch. Validate health and readiness, real inference output and resource telemetry. Retain previous working image digest for rollback. Pushes to GitHub **never** automatically mutate Salad deployments; no `:latest` overwrites or main merges are required.
-
-**Machine-readable contract:** `deployment/image-contract.json` identifies the one web-control slot and one Salad-container slot. `scripts/resolve_salad_image.py` enforces the repo, branch, GHCR tag/workflow mapping, and is a **read-only image resolver**. CI in `.github/workflows/deployment-contract.yml` validates this. The tooling never contacts Salad and never embeds credentials or customer media.
-
+Read-only resolver:
 ```bash
-python3 scripts/resolve_salad_image.py --validate --branch 'main'
-# No model image is published directly from this index/feature branch
+python scripts/resolve_salad_image.py --validate --branch main
+python scripts/resolve_salad_image.py --branch main --engine omnivoice-profiles --sha FULL_SHA
+python scripts/resolve_salad_image.py --branch main --engine chatterbox-turbo --sha FULL_SHA
 ```
-
-**Production gates:** verify build and published image, API/auth/job compatibility, actual GPU inference success and output quality, then apply manually with guarded rollback. Docs/CI alone do not prove production readiness.
+Resolved tags are expected names, not evidence of publication or readiness.

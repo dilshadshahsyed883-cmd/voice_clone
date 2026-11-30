@@ -1,0 +1,38 @@
+name: OmniVoice GPU source tests
+
+on:
+  push:
+    branches: [main]
+    paths: ["omnivoice_gpu/**", ".github/workflows/omnivoice-gpu-tests.yml"]
+  pull_request:
+    paths: ["omnivoice_gpu/**", ".github/workflows/omnivoice-gpu-tests.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    defaults:
+      run:
+        working-directory: omnivoice_gpu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install unit-test dependencies
+        run: python -m pip install --disable-pip-version-check pytest numpy soundfile fastapi==0.115.12 httpx
+      - name: Compile source
+        run: python -m compileall -q app scripts tests
+      - name: Verify standalone verifier import path
+        run: python scripts/verify_model.py --help
+      - name: Check real-inference CLI syntax
+        run: python scripts/smoke_inference.py --help >/dev/null
+      - name: Verify Docker image has no embedded healthcheck
+        run: |
+          grep -qx 'HEALTHCHECK NONE' Dockerfile
+          ! grep -q '^HEALTHCHECK --' Dockerfile
+      - name: Run CPU-safe tests
+        run: PYTHONPATH=. pytest -q tests

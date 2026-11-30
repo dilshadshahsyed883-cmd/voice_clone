@@ -1,0 +1,72 @@
+name: build-ghcr-omnivoice-profiles
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  attestations: write
+  id-token: write
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    defaults:
+      run:
+        working-directory: omnivoice_gpu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: CPU contract tests before GPU Docker publishing
+        run: |
+          python -m pip install pytest numpy soundfile fastapi==0.115.12 httpx
+          python -m compileall -q app scripts tests
+          PYTHONPATH=. pytest -q tests
+          python scripts/smoke_inference.py --help >/dev/null
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk for CUDA + embedded model build
+        run: |
+          df -h
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache || true
+          docker system prune -af || true
+          df -h
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,prefix=omnivoice-profiles-v0.1.4-
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./omnivoice_gpu
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:profiles-buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:profiles-buildcache,mode=max
+          provenance: true
+      - name: Write immutable build evidence
+        run: |
+          mkdir -p artifacts
+          printf '%s\n' '${{ steps.build.outputs.digest }}' > artifacts/image-digest.txt
+          printf '%s\n' '${{ github.sha }}' > artifacts/source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghcr-build-evidence
+          path: artifacts/
