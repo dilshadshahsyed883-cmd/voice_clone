@@ -19,31 +19,37 @@ class WebContract(unittest.TestCase):
                 "VOICE_CLONE_WORKER_URL": "",
             }):
                 import app as web
-                auth = ("testowner", "test-password-not-production")
                 headers = {"Origin": "https://omni.scenebuilder.online", "X-Omni-Request": "1"}
-                with TestClient(web.app) as client:
+                with TestClient(web.app, base_url="https://omni.scenebuilder.online") as client:
                     self.assertEqual(client.get("/healthz").status_code, 200)
-                    self.assertEqual(client.get("/").status_code, 401)
-                    page = client.get("/", auth=auth)
+                    self.assertEqual(client.get("/", follow_redirects=False).status_code, 303)
+                    self.assertEqual(client.get("/tts/api/clone/profiles").status_code, 401)
+                    self.assertEqual(client.post("/login", json={"username":"testowner","password":"wrong"}).status_code, 403)
+                    self.assertEqual(client.post("/login", headers=headers, json={"username":"testowner","password":"wrong"}).status_code, 401)
+                    signed = client.post("/login", headers=headers, json={"username":"testowner","password":"test-password-not-production"})
+                    self.assertEqual(signed.status_code, 200)
+                    self.assertIn("HttpOnly", signed.headers["set-cookie"])
+                    self.assertIn("Secure", signed.headers["set-cookie"])
+                    page = client.get("/")
                     self.assertEqual(page.status_code, 200)
                     for tab in ("Production", "Voice Profiles", "GPU Config"):
                         self.assertIn(tab, page.text)
-                    self.assertEqual(client.get("/tts/api/clone/profiles", auth=auth).json()["profiles"], [])
-                    self.assertEqual(client.get("/tts/api/clone/worker/config", auth=auth).status_code, 404)
+                    self.assertEqual(client.get("/tts/api/clone/profiles").json()["profiles"], [])
+                    self.assertEqual(client.get("/tts/api/clone/worker/config").status_code, 404)
                     payload = {"profile_id": "CLV-TEST0000", "text": "test", "language": "hi", "engine": "chatterbox"}
-                    self.assertEqual(client.post("/tts/api/clone/generate", auth=auth, json=payload).status_code, 403)
+                    self.assertEqual(client.post("/tts/api/clone/generate", json=payload).status_code, 403)
                     with patch.object(web.vc, "queue_clone", return_value={"ok": True}) as queue:
-                        self.assertEqual(client.post("/tts/api/clone/generate", auth=auth, headers=headers, json=payload).status_code, 200)
+                        self.assertEqual(client.post("/tts/api/clone/generate", headers=headers, json=payload).status_code, 200)
                         self.assertEqual(queue.call_args.args[0].engine, "omnivoice")
                         payload["language"] = "en"
-                        self.assertEqual(client.post("/tts/api/clone/generate", auth=auth, headers=headers, json=payload).status_code, 400)
+                        self.assertEqual(client.post("/tts/api/clone/generate", headers=headers, json=payload).status_code, 400)
                     with web.vc.db() as con:
                         con.execute("INSERT INTO profiles(profile_id,name,source_filename,sample_file,sample_sha256,duration_seconds,created_at,owner_username,engine_pref) VALUES('CLV-TEST0000','Test','test.wav','test.wav','sha',3,'now','testowner','omnivoice')")
                         con.execute("INSERT INTO jobs(job_id,profile_id,text,text_file,created_at,owner_username,engine,status) VALUES('CLJ-TEST0000','CLV-TEST0000','text','sample.txt','now','testowner','omnivoice','waiting_worker')")
                     from voice_clone_dispatcher import _claim_job
                     path = "/tts/api/clone/jobs/CLJ-TEST0000/"
                     def action(name):
-                        return client.post(path + name, auth=auth, headers=headers)
+                        return client.post(path + name, headers=headers)
                     self.assertEqual(action("pause").status_code, 200)
                     self.assertIsNone(_claim_job(False, True))
                     self.assertEqual(action("resume").status_code, 200)
@@ -71,6 +77,11 @@ class WebContract(unittest.TestCase):
                         with patch("salad_lifecycle.LAST_POLL", 0):
                             tick()
                         self.assertEqual(post.call_count, 1)
+                    self.assertEqual(client.post("/logout", headers=headers).status_code, 200)
+                    self.assertEqual(client.get("/tts/api/clone/profiles").status_code, 401)
+                    for _ in range(web.MAX_FAILURES):
+                        self.assertEqual(client.post("/login", headers=headers, json={"username":"testowner","password":"wrong"}).status_code, 401)
+                    self.assertEqual(client.post("/login", headers=headers, json={"username":"testowner","password":"wrong"}).status_code, 429)
 
 if __name__ == "__main__":
     unittest.main()

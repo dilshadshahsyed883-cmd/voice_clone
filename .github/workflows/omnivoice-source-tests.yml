@@ -25,6 +25,8 @@ jobs:
         run: |
           python -c 'from pathlib import Path; s=Path("omnivoice/index.html").read_text(); Path("/tmp/omni-ui.js").write_text(s.split("<script>",1)[1].split("</script>",1)[0])'
           node --check /tmp/omni-ui.js
+          python -c 'from pathlib import Path; s=Path("omnivoice/login.html").read_text(); Path("/tmp/omni-login.js").write_text(s.split("<script>",1)[1].split("</script>",1)[0])'
+          node --check /tmp/omni-login.js
       - name: Test independent web contract
         working-directory: omnivoice
         run: python -m unittest discover -s tests -v

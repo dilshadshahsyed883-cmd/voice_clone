@@ -1,12 +1,14 @@
 """Standalone private OmniVoice control plane; no other TTS engines exposed."""
 import os
 import re
-import base64
+import hashlib
+import time
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel, Field
 from fastapi.routing import APIRoute
 
 # Never use the original Voice Studio's storage or token paths.
@@ -28,36 +30,102 @@ async def lifespan(app):
     if not re.fullmatch(r"[A-Za-z0-9_.-]{3,40}", username) or len(password) < 20:
         raise RuntimeError("Set independent OmniVoice credentials (password >=20 characters)")
     vc.init_storage()
+    with vc.db() as con:
+        con.execute('CREATE TABLE IF NOT EXISTS omni_web_sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL)')
+        con.execute('CREATE TABLE IF NOT EXISTS omni_login_limit (id INTEGER PRIMARY KEY CHECK(id=1), failures INTEGER NOT NULL, window_start INTEGER NOT NULL)')
+        con.execute('DELETE FROM omni_web_sessions WHERE expires_at<=?', (int(time.time()),))
     yield
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+COOKIE = "__Host-omnivoice_session"
+SESSION_SECONDS = 12 * 3600
+LOGIN_WINDOW = 300
+MAX_FAILURES = 8
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+def same_origin(request):
+    return (request.headers.get("x-omni-request") == "1"
+            and request.headers.get("origin") == os.environ.get("OMNI_WEB_ORIGIN", "https://omni.scenebuilder.online"))
+
+def secure_response(response):
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+def session_user(request):
+    token = request.cookies.get(COOKIE, "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        return None
+    with vc.db() as con:
+        row = con.execute("SELECT username FROM omni_web_sessions WHERE token_hash=? AND expires_at>?", (digest(token), int(time.time()))).fetchone()
+    return row["username"] if row and row["username"] == os.environ.get("OMNI_WEB_USER") else None
 
 @app.middleware("http")
 async def authenticate(request: Request, call_next):
     if request.url.path == "/healthz":
         return await call_next(request)
-    try:
-        scheme, encoded = request.headers.get("authorization", "").split(" ", 1)
-        user, password = base64.b64decode(encoded, validate=True).decode().split(":", 1)
-        valid = (scheme.lower() == "basic"
-                 and secrets.compare_digest(user.encode(), os.environ["OMNI_WEB_USER"].encode())
-                 and secrets.compare_digest(password.encode(), os.environ["OMNI_WEB_PASSWORD"].encode()))
-    except (ValueError, KeyError, UnicodeError):
-        valid = False
-    if not valid:
-        return JSONResponse({"detail":"Authentication required"}, 401, headers={"WWW-Authenticate":'Basic realm="OmniVoice", charset="UTF-8"'})
-    if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        if request.headers.get("x-omni-request") != "1" or request.headers.get("origin") != os.environ.get("OMNI_WEB_ORIGIN", "https://omni.scenebuilder.online"):
-            return JSONResponse({"detail":"Cross-origin mutation rejected"}, 403)
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not same_origin(request):
+        return secure_response(JSONResponse({"detail":"Cross-origin mutation rejected"}, 403))
+    if request.url.path == "/login":
+        return secure_response(await call_next(request))
+    # SQLite runs in a thread; avoid blocking the ASGI event loop.
+    from starlette.concurrency import run_in_threadpool
+    user = await run_in_threadpool(session_user, request)
+    if not user:
+        if request.url.path == "/" and request.method == "GET":
+            return secure_response(RedirectResponse("/login", status_code=303))
+        return secure_response(JSONResponse({"detail":"Authentication required"}, 401))
     tokens = set_identity(user, True)
     try:
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "private, no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        return response
+        return secure_response(await call_next(request))
     finally:
         reset_identity(tokens)
+
+class LoginPayload(BaseModel):
+    username: str = Field(max_length=80)
+    password: str = Field(max_length=1024)
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    return Path(__file__).with_name("login.html").read_text("utf-8")
+
+@app.post("/login")
+def login(payload: LoginPayload, request: Request):
+    now = int(time.time())
+    valid = (secrets.compare_digest(payload.username.encode(), os.environ["OMNI_WEB_USER"].encode())
+             & secrets.compare_digest(payload.password.encode(), os.environ["OMNI_WEB_PASSWORD"].encode()))
+    with vc.db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT failures,window_start FROM omni_login_limit WHERE id=1").fetchone()
+        failures, start = (row["failures"], row["window_start"]) if row and now-row["window_start"]<LOGIN_WINDOW else (0, now)
+        if failures >= MAX_FAILURES:
+            return JSONResponse({"detail":"Too many attempts. Try again in five minutes."}, 429)
+        if not valid:
+            con.execute("INSERT OR REPLACE INTO omni_login_limit VALUES(1,?,?)", (failures+1,start))
+            return JSONResponse({"detail":"Invalid credentials"}, 401)
+        con.execute("DELETE FROM omni_login_limit")
+        con.execute("DELETE FROM omni_web_sessions WHERE expires_at<=?", (now,))
+        old = request.cookies.get(COOKIE, "")
+        if old:
+            con.execute("DELETE FROM omni_web_sessions WHERE token_hash=?", (digest(old),))
+        token = secrets.token_urlsafe(32)
+        con.execute("INSERT INTO omni_web_sessions VALUES(?,?,?)", (digest(token),payload.username,now+SESSION_SECONDS))
+    response = JSONResponse({"ok":True})
+    response.set_cookie(COOKIE,token,max_age=SESSION_SECONDS,secure=True,httponly=True,samesite="strict",path="/")
+    return response
+
+@app.post("/logout")
+def logout(request: Request):
+    with vc.db() as con:
+        con.execute("DELETE FROM omni_web_sessions WHERE token_hash=?", (digest(request.cookies.get(COOKIE,"")),))
+    response=JSONResponse({"ok":True})
+    response.delete_cookie(COOKIE,path="/",secure=True,httponly=True,samesite="strict")
+    return response
 
 @app.get("/healthz")
 def health():
