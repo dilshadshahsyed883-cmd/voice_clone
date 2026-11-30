@@ -142,3 +142,32 @@ class ChatterboxLifecycleTests(unittest.TestCase):
                         wr.cb_save_journal(con,j)
                     wr.qualification_tick()
                     stop.assert_called_once()
+
+
+class ExternalWorkerAdoptionTests(unittest.TestCase):
+    def test_adopt_verified_running_worker_without_restart(self):
+        import worker_registry as wr
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            with patch.object(wr.vc,"ROOT",root), patch.object(wr.vc,"DB_PATH",root/"adopt.db"):
+                wr.select_worker(wr.WorkerSelection(worker="chatterbox"))
+                config={"endpoint_url":"https://cb.salad.cloud"}
+                keys={"salad_api_key":"key","api_token":"token"}
+                binding=("/group",{},"running",config,keys)
+                with patch.object(wr,"cb_binding",return_value=binding), patch.object(wr,"require_peer_stopped") as peer, patch.object(wr,"cb_ready",return_value=True), patch.object(wr,"cb_token_verified",return_value=False) as auth, patch("salad_lifecycle.post") as post:
+                    self.assertNotEqual(wr.cb_status()["state"],"ready")
+                    with wr.vc.db() as con:
+                        self.assertFalse(wr.cb_journal(con))
+                    auth.return_value=True
+                    peer.side_effect=ValueError("OmniVoice must be stopped")
+                    self.assertNotEqual(wr.cb_status()["state"],"ready")
+                    peer.side_effect=None
+                    status=wr.cb_status()
+                    self.assertEqual(status["state"],"ready")
+                    self.assertTrue(status["stop_allowed"])
+                    with wr.vc.db() as con:
+                        self.assertTrue(wr.cb_journal(con)["adopted"])
+                    self.assertEqual(wr.cb_dispatch_binding()[0],config["endpoint_url"])
+                    peer.side_effect=ValueError("OmniVoice must be stopped")
+                    self.assertIsNone(wr.cb_dispatch_binding())
+                    post.assert_not_called()

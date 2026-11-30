@@ -107,13 +107,24 @@ def cb_ready(cb, keys):
         return False
 
 
+def cb_token_verified(cb, keys):
+    """Probe a non-existent job through the protected generation API without submitting work."""
+    try:
+        response = requests.get(cb["endpoint_url"] + "/v1/jobs/" + "0"*32, headers={"Salad-Api-Key":keys["salad_api_key"],"Authorization":"Bearer "+keys["api_token"]}, timeout=(3,5), allow_redirects=False)
+        return response.status_code == 404 and response.json().get("detail") == "Unknown job"
+    except (requests.RequestException, ValueError, KeyError, AttributeError):
+        return False
+
+
 def cb_dispatch_binding():
     with vc.db() as con:
+        con.execute("BEGIN IMMEDIATE")
         try:
             path, headers, state, cb, keys = cb_binding(con)
             journal=cb_journal(con)
             if not journal or journal.get("path")!=path or journal.get("stop_intent") or state!="running":
                 return None
+            require_peer_stopped(con, "chatterbox")
             if not cb_ready(cb,keys):
                 return None
             return cb["endpoint_url"], {"Salad-Api-Key":keys["salad_api_key"],"Authorization":"Bearer "+keys["api_token"]}
@@ -286,12 +297,29 @@ def cb_status():
                 cb_save_journal(con, {})
                 journal = {}
             selected = public(con)["selected_config"]
-            ready = bool(journal and state=="running" and cb_ready(cb,keys))
+            detail = ""
+            ready = False
+            if state == "running" and selected == "chatterbox" and not journal.get("stop_intent"):
+                try:
+                    require_peer_stopped(con, "chatterbox")
+                    if cb_ready(cb,keys):
+                        if not journal:
+                            if not cb_token_verified(cb,keys):
+                                raise ValueError("Chatterbox generation API authentication failed")
+                            journal={"path":path,"started_at":time.time(),"observed_active":True,"adopted":True}
+                            cb_save_journal(con,journal)
+                        ready=True
+                    else:
+                        detail="Waiting for Chatterbox model readiness"
+                except (ValueError, requests.RequestException) as exc:
+                    detail=str(exc) if isinstance(exc,ValueError) else "Worker verification unavailable"
+            elif not journal and state in {"running","deploying"}:
+                detail="Select Chatterbox to manage this worker"
             return {"ok": True, "state": "ready" if ready else state, "start_allowed": selected == "chatterbox" and state == "stopped" and not journal,
                     "stop_allowed": bool(journal and state in {"running", "deploying"} and not journal.get("stop_intent")),
                     "idle_remaining": max(0,60-int(time.time()-journal["idle_since"])) if journal.get("idle_since") else None,
                     "progress": 100 if ready else journal.get("progress"), "reallocations": journal.get("attempts",0),
-                    "detail": "" if journal or state=="stopped" else "Externally started worker; stop in Salad and start here for managed generation."}
+                    "detail": detail}
         except (ValueError, requests.RequestException) as exc:
             return {"ok": True, "state": "Unverified", "start_allowed": False, "stop_allowed": False,
                     "detail": str(exc) if isinstance(exc, ValueError) else "Salad management unavailable"}
@@ -348,7 +376,7 @@ def qualification_tick():
     from salad_lifecycle import get, post, percent
     try:
         with vc.db() as con:
-            if not cb_journal(con):
+            if not cb_journal(con) and public(con)["selected_config"]!="chatterbox":
                 return
         status=cb_status()
         action=None
@@ -362,7 +390,7 @@ def qualification_tick():
                 return
             now=time.time()
             busy=con.execute("SELECT 1 FROM jobs WHERE engine='chatterbox' AND status IN ('waiting_worker','processing') LIMIT 1").fetchone()
-            if state=="running" and status.get("state")=="ready":
+            if state=="running" and (status.get("state")=="ready" or (public(con)["selected_config"]!="chatterbox" and cb_ready(cb,keys))):
                 journal["progress"]=100
                 journal["attempts"]=0
                 if busy:

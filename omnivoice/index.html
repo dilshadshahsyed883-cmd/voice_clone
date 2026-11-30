@@ -83,7 +83,7 @@ async function lifecycleStatus(force=false){const j=await api('/gpu-lifecycle');
 for(const b of document.querySelectorAll('[data-step]'))b.onclick=()=>{const [id,n]=b.dataset.step.split(':');const input=$(id);input.value=Math.max(Number(input.min),Math.min(Number(input.max),Number(input.value)+Number(n)))};
 dialogAction('save-lifecycle','lifecycle',async()=>{const body={exclusive:$('salad-exclusive').checked};for(const [id,k] of Object.entries(lifecycleFields))body[k]=['threshold','timer'].includes(id)?Number($(id).value):$(id).value.trim();await api('/gpu-lifecycle/config','POST',body);await lifecycleStatus(true);return 'GPU lifecycle verified and saved.'});
 $('gpu-start').onclick=async()=>{$('gpu-start').disabled=true;try{await api('/gpu-lifecycle/start','POST');message('Manual start requested.')}catch(e){message(e.message,true)}finally{await lifecycleStatus().catch(()=>{})}};
-async function gpu(loadEndpoint=false){const j=await api('/omnivoice/config');if(loadEndpoint)$('endpoint').value=j.endpoint_url||'';const state=j.worker_online?'Connected':j.enabled?'Unreachable':'Disconnected';for(const id of ['gpu','production-status']){$(id).textContent=state;$(id).dataset.online=String(j.worker_online)}$('salad-key-inline').textContent=j.salad_api_key_configured?'Saved':'Not saved';$('omni-token-inline').textContent=j.api_token_configured?'Saved':'Not saved';await lifecycleStatus()}
+async function gpu(loadEndpoint=false){const j=await api('/omnivoice/config');if(loadEndpoint)$('endpoint').value=j.endpoint_url||'';const state=j.worker_online?'Connected':j.enabled?'Unreachable':'Disconnected';$('gpu').textContent=state;$('gpu').dataset.online=String(j.worker_online);if($('worker-choice').value==='omnivoice'){$('production-status').textContent=state;$('production-status').dataset.online=String(j.worker_online)}$('salad-key-inline').textContent=j.salad_api_key_configured?'Saved':'Not saved';$('omni-token-inline').textContent=j.api_token_configured?'Saved':'Not saved';await lifecycleStatus()}
 $('script').addEventListener('input',()=>{$('count').textContent=$('script').value.length.toLocaleString()+' / 60,000 characters'});
 $('files').addEventListener('change',()=>{$('file-count').textContent=$('files').files.length+' TXT files selected'});
 let submitting=false,batchBusy=false;
@@ -110,7 +110,7 @@ dialogAction('test','connection',async()=>{await api('/omnivoice/test','POST',co
 dialogAction('save-config','connection',async()=>{await api('/omnivoice/config','POST',configPayload());$('key').value='';$('token').value='';await gpu(true);return 'GPU configuration saved.'});
 dialogAction('disconnect','connection',async()=>{if(!confirm('Disconnect the OmniVoice worker?'))return;await api('/omnivoice/disconnect','POST');await gpu(true);return 'Worker disconnected.'});
 action('logout',async()=>{const r=await fetch('/logout',{method:'POST',headers:{'X-Omni-Request':'1'}});if(!r.ok&&r.status!==401)throw Error('Sign-out failed');location.replace('/login')});action('refresh',jobs);action('refresh-voices',profiles);action('refresh-gpu',()=>gpu(true));
-setInterval(()=>{if(!document.hidden){if(!$('production').hidden)jobs().catch(()=>{});if(!$('gpu-config').hidden){if($('worker-choice').value==='chatterbox')loadWorkerView(false).catch(()=>{});else gpu(false).catch(()=>{})}}},10000);
+setInterval(()=>{if(!document.hidden){if(!$('production').hidden)jobs().catch(()=>{});if($('worker-choice').value==='chatterbox')loadWorkerView(false).catch(()=>{});else gpu(false).catch(()=>{})}},10000);
 
 function renderWorkerView(j, fill=false){
   for(const id of ['lang','clone-lang']){const el=$(id);for(const o of el.options)o.disabled=j.selected_config==='chatterbox'&&o.value!=='en';if(j.selected_config==='chatterbox')el.value='en';}
@@ -126,7 +126,7 @@ function renderWorkerView(j, fill=false){
   $('cb-status').textContent='Checking worker';
   $('cb-start').disabled=true;
   $('cb-stop').disabled=true;
-  if(j.selected_config==='chatterbox')refreshCbStatus().catch(()=>{});
+  if(j.selected_config==='chatterbox')refreshCbStatus().catch(()=>{});else gpu(false).catch(()=>{});
 }
 async function loadWorkerView(fill=true){renderWorkerView(await api('/workers'),fill)}
 $('worker-choice').onchange=async()=>{const el=$('worker-choice');el.disabled=true;try{renderWorkerView(await api('/workers/selection','POST',{worker:el.value}),true)}catch(e){message(e.message,true);await loadWorkerView().catch(()=>{})}finally{el.disabled=false}};
@@ -143,7 +143,7 @@ function cbSave(kind,body){
 }
 $('cb-save-connection').onclick=()=>cbSave('connection',{endpoint_url:$('cb-endpoint').value,salad_api_key:$('cb-key').value,api_token:$('cb-token').value});
 $('cb-save-lifecycle').onclick=()=>cbSave('lifecycle',{organization:$('cb-org').value.trim(),project:$('cb-project').value.trim(),group:$('cb-group').value.trim(),threshold:Number($('cb-threshold').value),timer:Number($('cb-timer').value),exclusive:$('cb-exclusive').checked});
-async function refreshCbStatus(){const j=await api('/workers/chatterbox/status');$('cb-status').textContent=[j.state,j.detail].filter(Boolean).join(' · ');$('cb-idle').textContent='Idle countdown: '+(j.idle_remaining==null?'—':j.idle_remaining+'s');$('cb-download').textContent='Image download: '+(j.progress==null?'—':Math.round(j.progress)+'%');$('cb-reallocations').textContent='Reallocations: '+(j.reallocations||0)+'/3';$('cb-start').disabled=!j.start_allowed;$('cb-stop').disabled=!j.stop_allowed}
+async function refreshCbStatus(){const j=await api('/workers/chatterbox/status');if($('worker-choice').value==='chatterbox'){$('production-status').textContent=j.state==='ready'?'Connected':j.state==='stopped'?'Stopped':j.state==='running'?'Starting / verifying':j.state;$('production-status').dataset.online=String(j.state==='ready')}$('cb-status').textContent=[j.state,j.detail].filter(Boolean).join(' · ');$('cb-idle').textContent='Idle countdown: '+(j.idle_remaining==null?'—':j.idle_remaining+'s');$('cb-download').textContent='Image download: '+(j.progress==null?'—':Math.round(j.progress)+'%');$('cb-reallocations').textContent='Reallocations: '+(j.reallocations||0)+'/3';$('cb-start').disabled=!j.start_allowed;$('cb-stop').disabled=!j.stop_allowed}
 $('cb-start').onclick=async()=>{$('cb-start').disabled=true;try{await api('/workers/chatterbox/start','POST');message('GPU start requested.')}catch(e){message(e.message,true)}finally{await refreshCbStatus().catch(()=>{})}};
 $('cb-stop').onclick=async()=>{$('cb-stop').disabled=true;try{await api('/workers/chatterbox/stop','POST');message('GPU stop requested.')}catch(e){message(e.message,true)}finally{await refreshCbStatus().catch(()=>{})}};
 action('cb-refresh',()=>loadWorkerView(false));
