@@ -36,7 +36,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=sha,prefix=chatterbox-flash-v0.1.0-
+            type=sha,prefix=chatterbox-flash-batch-v0.2.0-
       - id: build
         uses: docker/build-push-action@v6
         with:

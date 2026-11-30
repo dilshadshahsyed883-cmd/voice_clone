@@ -201,3 +201,43 @@ class ChatterboxVariantReadinessTests(unittest.TestCase):
             response.status_code=503
             response.json.return_value={"engine":"chatterbox","variant":"flash","ready":True}
             self.assertFalse(wr.cb_ready(cb,keys))
+
+
+class FlashBatchDispatchTests(unittest.TestCase):
+    def test_capability_and_legacy_fallback(self):
+        import voice_clone_dispatcher as d
+        from unittest.mock import Mock
+        response=Mock(status_code=200)
+        with patch.object(d.requests,"get",return_value=response):
+            for data,expected in [
+                ({"engine":"chatterbox","variant":"turbo","ready":True},1),
+                ({"engine":"chatterbox","variant":"flash","ready":True},1),
+                ({"engine":"chatterbox","variant":"flash","ready":True,"batch_api":1,"batch_size":4},4),
+                ({"engine":"chatterbox","variant":"flash","ready":True,"batch_api":1,"batch_size":99},1),
+                ({"engine":"chatterbox","variant":"flash","ready":False,"batch_api":1,"batch_size":2},1)]:
+                response.json.return_value=data
+                self.assertEqual(d._chatterbox_batch_size("https://worker",{}),expected)
+
+    def test_batch_submission_order_and_legacy(self):
+        import io,wave
+        import voice_clone_dispatcher as d
+        from unittest.mock import Mock
+        chunks=["First.","Second.","Third."]
+        buf=io.BytesIO()
+        with wave.open(buf,"wb") as a:
+            a.setnchannels(1);a.setsampwidth(2);a.setframerate(24000);a.writeframes(b"\x01\x00"*2400)
+        audio=Mock(status_code=200,content=buf.getvalue())
+        status=Mock(status_code=200);status.json.return_value={"state":"completed"}
+        posted=Mock(status_code=202);posted.json.return_value={"job_id":"a"*32}
+        for size,expected in [(2,[{"texts":["First.","Second."]},{"text":"Third."}]),(1,[{"text":c} for c in chunks])]:
+            with tempfile.TemporaryDirectory() as td:
+                ref=Path(td)/"ref.wav";ref.write_bytes(b"test")
+                with patch.object(d,"_chatterbox_chunks",return_value=chunks),patch.object(d,"_chatterbox_batch_size",return_value=size),patch.object(d.requests,"post",return_value=posted) as post,patch.object(d.requests,"get",side_effect=[status,audio]*len(expected)):
+                    result,ext=d._chatterbox_audio(("https://worker",{}),{"text":"test","speed":1},ref)
+                    self.assertEqual(ext,"wav")
+                    self.assertEqual(post.call_count,len(expected))
+                    for call,payload in zip(post.call_args_list,expected):
+                        self.assertEqual(call.args[0],"https://worker"+("/v1/batches" if "texts" in payload else "/v1/jobs"))
+                        self.assertTrue(all(call.kwargs["json"][k]==v for k,v in payload.items()))
+                    with wave.open(io.BytesIO(result),"rb") as a:
+                        self.assertEqual(a.getnframes(),2400*len(expected))

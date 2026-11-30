@@ -560,21 +560,41 @@ def _chatterbox_chunks(text, limit=350):
     return chunks
 
 
+def _chatterbox_batch_size(endpoint, headers):
+    # Only explicit versioned capability activates the new endpoint.
+    # Existing Turbo and Flash images remain single-chunk compatible.
+    try:
+        response=requests.get(endpoint+"/readyz",headers=headers,timeout=(5,10),allow_redirects=False)
+        if response.status_code!=200: return 1
+        data=response.json()
+        size=data.get("batch_size")
+        if data.get("engine")=="chatterbox" and data.get("variant")=="flash" and data.get("ready") is True and type(data.get("batch_api")) is int and data["batch_api"]==1 and type(size) is int and size in (2,4,8):
+            return size
+    except (requests.RequestException,ValueError,AttributeError):
+        pass
+    return 1
+
+
 def _chatterbox_audio(binding, job, sample):
     endpoint, headers=binding
     encoded=base64.b64encode(sample.read_bytes()).decode("ascii")
     parts=[]
     total=0
-    for chunk in _chatterbox_chunks(job["text"]):
-        payload={"text":chunk,"language":"en","mode":"clone","ref_audio_b64":encoded,"speed":float(job.get("speed") or 1)}
+    chunks=_chatterbox_chunks(job["text"])
+    batch_size=_chatterbox_batch_size(endpoint,headers)
+    for offset in range(0,len(chunks),batch_size):
+        group=chunks[offset:offset+batch_size]
+        batched=len(group)>1
+        payload={"language":"en","mode":"clone","ref_audio_b64":encoded,"speed":float(job.get("speed") or 1)}
+        payload.update({"texts":group} if batched else {"text":group[0]})
         # Submission is not idempotent; ambiguous network outcomes must not replay.
-        response=requests.post(endpoint+"/v1/jobs",json=payload,headers=headers,timeout=(5,30),allow_redirects=False)
+        response=requests.post(endpoint+("/v1/batches" if batched else "/v1/jobs"),json=payload,headers=headers,timeout=(5,30),allow_redirects=False)
         if response.status_code not in (200,202):
             raise PermanentWorkerError(f"Chatterbox submit HTTP {response.status_code}")
         remote=str(response.json().get("job_id") or "")
         if len(remote)!=32 or any(c not in "0123456789abcdef" for c in remote):
             raise PermanentWorkerError("Invalid Chatterbox job ID")
-        deadline=time.monotonic()+600
+        deadline=time.monotonic()+600*len(group)
         while time.monotonic()<deadline:
             result=requests.get(endpoint+"/v1/jobs/"+remote,headers=headers,timeout=(5,30),allow_redirects=False)
             if result.status_code!=200:

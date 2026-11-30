@@ -13,7 +13,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import numpy as np
 import soundfile as sf
@@ -33,7 +33,10 @@ tasks = set()
 lane = asyncio.Lock()
 MAX_JOBS = 512
 last_reference_sha = None
-BACKEND = "torch"
+BACKEND = os.getenv("CHATTERBOX_FLASH_ENGINE", "torch").strip().lower()
+BATCH_SIZE = int(os.getenv("CHATTERBOX_FLASH_BATCH_SIZE", "2"))
+if BACKEND not in {"torch", "flashinfer"} or BATCH_SIZE not in {1, 2, 4, 8}:
+    raise RuntimeError("Use torch/flashinfer and batch size 1, 2, 4 or 8")
 TTL = 3600
 
 def authorize(authorization: str = Header(default="")):
@@ -45,6 +48,10 @@ def load():
     from chatterbox_flash import ChatterboxFlashTTS
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA required")
+    if BACKEND == "flashinfer":
+        from chatterbox_flash.engines.flashinfer import flashinfer_available
+        if not flashinfer_available():
+            raise RuntimeError("FlashInfer runtime unavailable")
     from model_assets import verify
     verify()
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
@@ -93,10 +100,17 @@ class Job(BaseModel):
     ref_audio_b64: str = Field(min_length=1, max_length=16_777_216)
     speed: float = Field(default=1.0, ge=0.7, le=1.3)
 
+class BatchJob(BaseModel):
+    texts: list[Annotated[str, Field(min_length=1, max_length=350)]] = Field(min_length=1, max_length=8)
+    language: Literal["en"] = "en"
+    mode: Literal["clone"] = "clone"
+    ref_audio_b64: str = Field(min_length=1, max_length=16_777_216)
+    speed: float = Field(default=1.0, ge=0.7, le=1.3)
+
 @app.get("/health")
 @app.get("/healthz")
 def health():
-    return {"ok": True, "ready": ready, "engine": "chatterbox", "variant": "flash", "error": startup_error}
+    return {"ok": True, "ready": ready, "engine": "chatterbox", "variant": "flash", "error": startup_error, "batch_size": BATCH_SIZE, "batch_api": 1, "backend": BACKEND}
 
 @app.get("/ready")
 @app.get("/readyz")
@@ -115,38 +129,54 @@ def validate_audio(encoded):
     except (ValueError, binascii.Error, RuntimeError):
         raise HTTPException(422, "Use a valid over 5 and up to 30 second WAV reference, maximum 12 MB") from None
 
-def synthesize(text, raw, output, speed):
+def synthesize(texts, raw, output, speed):
     global last_reference_sha
     import torch
+    started = time.monotonic()
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
-        ref = Path(tmp) / "ref.wav"
-        sha = hashlib.sha256(raw).hexdigest()
-        started = time.monotonic()
+        tmp=Path(tmp)
+        ref=tmp/"ref.wav"
+        sha=hashlib.sha256(raw).hexdigest()
         with torch.inference_mode():
             if last_reference_sha != sha:
-                last_reference_sha = None
+                last_reference_sha=None
                 ref.write_bytes(raw)
                 model.prepare_conditionals(ref)
-                last_reference_sha = sha
+                last_reference_sha=sha
             torch.cuda.synchronize()
-            conditioned = time.monotonic()
-            wav = model.generate(text, backend=BACKEND, use_cuda_graph=True)
+            conditioned=time.monotonic()
+            kwargs=dict(backend=BACKEND,use_cuda_graph=True)
+            if len(texts)==1:
+                wavs=[model.generate(texts[0],**kwargs)]
+            else:
+                wavs=model.generate_batch(texts,conds_list=[model.conds]*len(texts),**kwargs)
             torch.cuda.synchronize()
-            inferred = time.monotonic()
-        samples = wav.detach().cpu().numpy().reshape(-1)
-        if not samples.size or not np.isfinite(samples).all() or not np.any(samples):
-            raise RuntimeError("Invalid generated audio")
-        source = Path(tmp) / "generated.wav"
-        sf.write(source, samples, model.sr, subtype="PCM_16")
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source),
-                        "-af", f"atempo={speed}", "-c:a", "pcm_s16le", str(output)],
-                       check=True, timeout=120, capture_output=True)
-        info = sf.info(output)
-        if info.frames <= 0:
-            raise RuntimeError("Empty output")
-        total = time.monotonic() - started
-        duration = info.duration
-        print(f"FLASH_METRICS audio_s={duration:.3f} conditioning_s={conditioned-started:.3f} inference_s={inferred-conditioned:.3f} conversion_s={time.monotonic()-inferred:.3f} total_s={total:.3f} speed_x={duration/max(total,1e-6):.3f}", flush=True)
+            inferred=time.monotonic()
+        if len(wavs)!=len(texts):
+            raise RuntimeError("Incomplete batch")
+        # Keep the same per-chunk PCM and tempo processing, in input order.
+        # Publish atomically only after every chunk has been validated.
+        merged=tmp/"batch.wav"
+        with sf.SoundFile(merged,"w",samplerate=model.sr,channels=1,subtype="PCM_16") as dst:
+            for i,wav in enumerate(wavs):
+                samples=wav.detach().float().cpu().numpy().reshape(-1)
+                if not samples.size or not np.isfinite(samples).all() or not np.any(samples):
+                    raise RuntimeError("Invalid generated audio")
+                source=tmp/f"raw-{i}.wav"
+                converted=tmp/f"converted-{i}.wav"
+                sf.write(source,samples,model.sr,subtype="PCM_16")
+                subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(source),
+                                "-af",f"atempo={speed}","-c:a","pcm_s16le",str(converted)],
+                               check=True,timeout=120,capture_output=True)
+                pcm,sr=sf.read(converted,dtype="int16")
+                if sr!=model.sr or pcm.ndim!=1 or not pcm.size:
+                    raise RuntimeError("Invalid converted audio")
+                dst.write(pcm)
+        info=sf.info(merged)
+        if info.frames<=0: raise RuntimeError("Empty output")
+        os.replace(merged,output)
+        total=time.monotonic()-started
+        print(f"FLASH_METRICS backend={BACKEND} chunks={len(texts)} audio_s={info.duration:.3f} conditioning_s={conditioned-started:.3f} inference_s={inferred-conditioned:.3f} conversion_s={time.monotonic()-inferred:.3f} total_s={total:.3f} speed_x={info.duration/max(total,1e-6):.3f}",flush=True)
 
 def prune():
     now = time.time()
@@ -155,34 +185,43 @@ def prune():
             (ROOT / (key + ".wav")).unlink(missing_ok=True)
             del jobs[key]
 
-async def run_job(key, payload, raw):
+async def run_job(key, texts, raw, speed):
     async with lane:
         item = jobs[key]
         item["state"] = "running"
         out = ROOT / (key + ".wav")
         try:
-            await asyncio.to_thread(synthesize, payload.text, raw, out, payload.speed)
+            await asyncio.to_thread(synthesize, texts, raw, out, speed)
             item["state"] = "completed"
         except Exception:
+            logger.exception("Flash generation failed")
             out.unlink(missing_ok=True)
             item.update(state="failed", error="GPU generation failed")
         finally:
             item["finished"] = time.time()
 
-@app.post("/v1/jobs", status_code=202, dependencies=[Depends(authorize)])
-async def submit(payload: Job):
+async def enqueue(texts, raw, speed):
     if not ready:
         raise HTTPException(503, "Model not ready")
     prune()
     if len(jobs) >= MAX_JOBS:
         raise HTTPException(429, "Worker queue is full")
-    raw = validate_audio(payload.ref_audio_b64)
     key = uuid.uuid4().hex
     jobs[key] = {"job_id": key, "state": "queued"}
-    task = asyncio.create_task(run_job(key, payload, raw))
+    task = asyncio.create_task(run_job(key, texts, raw, speed))
     tasks.add(task)
     task.add_done_callback(tasks.discard)
     return jobs[key]
+
+@app.post("/v1/jobs",status_code=202,dependencies=[Depends(authorize)])
+async def submit(payload: Job):
+    return await enqueue([payload.text],validate_audio(payload.ref_audio_b64),payload.speed)
+
+@app.post("/v1/batches",status_code=202,dependencies=[Depends(authorize)])
+async def submit_batch(payload: BatchJob):
+    if len(payload.texts)>BATCH_SIZE:
+        raise HTTPException(422,"Batch exceeds configured worker size")
+    return await enqueue(payload.texts,validate_audio(payload.ref_audio_b64),payload.speed)
 
 @app.get("/v1/jobs/{job_id}", dependencies=[Depends(authorize)])
 async def status(job_id: str):
