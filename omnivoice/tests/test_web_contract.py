@@ -60,6 +60,15 @@ class WebContract(unittest.TestCase):
                     self.assertEqual(action("cancel").status_code, 409)
                     self.assertEqual(action("retry").status_code, 409)
                     self.assertFalse(Path(temp, "salad").exists())
+                    from unittest.mock import Mock
+                    with patch.object(web.vc, "effective_omnivoice_config", return_value={"endpoint_url":"https://example.salad.cloud","ready_path":"/readyz"}), patch.object(web.vc, "omnivoice_auth_headers", return_value={}):
+                        with patch.object(web.vc.requests, "get", return_value=Mock(status_code=503)) as get:
+                            self.assertFalse(web.vc.omnivoice_worker_health()[0])
+                            self.assertTrue(get.call_args.args[0].endswith("/readyz"))
+                        with patch.object(web.vc.requests, "get", return_value=Mock(status_code=200, **{"json.return_value":{"ready":False}})):
+                            self.assertFalse(web.vc.omnivoice_worker_health()[0])
+                        with patch.object(web.vc.requests, "get", return_value=Mock(status_code=200, **{"json.return_value":{"ready":True}})):
+                            self.assertTrue(web.vc.omnivoice_worker_health()[0])
                     from salad_lifecycle import tick
                     from unittest.mock import Mock
                     with web.vc.db() as con:

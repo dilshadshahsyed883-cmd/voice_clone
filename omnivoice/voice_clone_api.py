@@ -234,8 +234,20 @@ def omnivoice_worker_health(timeout_seconds: float = 2.0) -> tuple[bool, str]:
     config = effective_omnivoice_config()
     if not config.get("endpoint_url"):
         return False, "not_configured"
-    result = _probe_omnivoice_config(config, timeout_seconds=timeout_seconds)
-    return bool(result["ok"]), str(result.get("error") or "")
+    # Liveness is not model readiness: /healthz may return 200 while loading.
+    endpoint = str(config["endpoint_url"]).rstrip("/")
+    path = _clean_worker_path(str(config.get("ready_path") or "/readyz"), "/readyz")
+    try:
+        response = requests.get(endpoint + path, headers=omnivoice_auth_headers(),
+                                timeout=timeout_seconds, allow_redirects=False)
+        if response.status_code != 200:
+            return False, f"Worker not ready (HTTP {response.status_code})"
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("ready") is not True:
+            return False, "Worker readiness not confirmed"
+        return True, ""
+    except (requests.RequestException, ValueError):
+        return False, "Worker readiness unavailable"
 
 
 router = APIRouter()
