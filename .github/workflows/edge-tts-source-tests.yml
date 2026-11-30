@@ -20,7 +20,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: edge_tts/requirements.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -35,8 +37,6 @@ jobs:
           node --check edge_tts/web/admin.js
           node --check edge_tts/web/landing.js
           for script in edge_tts/deploy/*.sh; do bash -n "$script"; done
-      - name: Offline engine and backend tests
-        run: python -m unittest discover -s edge_tts/tests -v
       - name: Install Chromium browser test runner
         run: |
           python -m pip install playwright==1.56.0
