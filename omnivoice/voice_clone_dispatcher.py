@@ -596,7 +596,7 @@ def process_one():
 
         with db() as con:
             current = con.execute("SELECT text_file FROM jobs WHERE job_id=?", (job_id,)).fetchone()
-            delivery = "pending" if current and str(current["text_file"] or "") else "not_applicable"
+            delivery = "not_applicable"  # Local downloads only; no Drive delivery.
             con.execute(
                 "UPDATE jobs SET status='completed',finished_at=?,audio_file=?,error='',delivery_status=?,"
                 "drive_remote='',drive_text_remote='',drive_error='',drive_verified_at=NULL,cleaned_at=NULL,"

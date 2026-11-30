@@ -36,8 +36,8 @@ class WebContract(unittest.TestCase):
                         self.assertIn(tab, page.text)
                     self.assertEqual(client.get("/tts/api/clone/profiles").json()["profiles"], [])
                     from unittest.mock import Mock
-                    with patch("voice_clone_drive_spooler.rclone", return_value=Mock(stdout='[{"Name":"vs_testowner__Narration"},{"Name":"vs_other__Private"},{"Name":"unscoped"}]')):
-                        self.assertEqual(client.get("/tts/api/clone/drive-folders").json()["folders"], ["Narration"])
+                    self.assertEqual(client.get("/tts/api/clone/drive-folders").status_code, 404)
+                    self.assertFalse(client.get("/tts/api/clone/groq").json()["configured"])
                     from process_lock import acquire
                     first = acquire(temp, "test-lane")
                     try:
@@ -51,6 +51,7 @@ class WebContract(unittest.TestCase):
                     with patch.object(web.vc, "queue_clone", return_value={"ok": True}) as queue:
                         self.assertEqual(client.post("/tts/api/clone/generate", headers=headers, json=payload).status_code, 200)
                         self.assertEqual(queue.call_args.args[0].engine, "omnivoice")
+                        self.assertEqual(queue.call_args.args[0].drive_folder, "")
                         payload["language"] = "en"
                         self.assertEqual(client.post("/tts/api/clone/generate", headers=headers, json=payload).status_code, 400)
                     with web.vc.db() as con:

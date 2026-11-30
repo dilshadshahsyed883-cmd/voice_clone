@@ -48,9 +48,10 @@ def main():
                 page.locator("#tab-gpu").click()
                 expect(page.locator("#gpu-config")).to_be_visible()
                 page.locator("#tab-production").click()
-                page.route("**/tts/api/clone/drive-folders", lambda route:route.fulfill(json={"ok":True,"folders":["Narration"]}))
-                page.locator("#browse-drive").click()
-                expect(page.locator("#drive-folders option")).to_have_count(1)
+                expect(page.locator("#browse-drive")).to_have_count(0)
+                page.locator("#tab-gpu").click()
+                expect(page.locator("#groq-key")).to_be_visible()
+                page.locator("#tab-production").click()
                 page.set_viewport_size({"width":390,"height":844})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile layout overflows"
                 page.locator("#logout").click()

@@ -1,5 +1,5 @@
 [Unit]
-Description=OmniVoice drive
+Description=OmniVoice Groq transcription
 After=network-online.target omnivoice-web.service
 Wants=network-online.target omnivoice-web.service
 
@@ -8,7 +8,7 @@ Type=simple
 User=@SERVICE_USER@
 WorkingDirectory=@APP_DIR@
 EnvironmentFile=@ENV_FILE@
-ExecStart=@APP_DIR@/.venv/bin/python voice_clone_drive_spooler.py
+ExecStart=@APP_DIR@/.venv/bin/python groq_local.py
 Restart=on-failure
 RestartSec=5
 UMask=0077

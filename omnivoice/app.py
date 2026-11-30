@@ -7,7 +7,7 @@ import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
 from pydantic import BaseModel, Field
 from fastapi.routing import APIRoute
 
@@ -21,6 +21,7 @@ for key, default in {
 }.items():
     os.environ.setdefault(key, default)
 import voice_clone_api as vc
+import groq_local as groq
 from voice_tenant import set_identity, reset_identity
 
 @asynccontextmanager
@@ -30,6 +31,7 @@ async def lifespan(app):
     if not re.fullmatch(r"[A-Za-z0-9_.-]{3,40}", username) or len(password) < 20:
         raise RuntimeError("Set independent OmniVoice credentials (password >=20 characters)")
     vc.init_storage()
+    groq.migrate()
     with vc.db() as con:
         con.execute('CREATE TABLE IF NOT EXISTS omni_web_sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL)')
         con.execute('CREATE TABLE IF NOT EXISTS omni_login_limit (id INTEGER PRIMARY KEY CHECK(id=1), failures INTEGER NOT NULL, window_start INTEGER NOT NULL)')
@@ -138,7 +140,7 @@ def home():
 # Reuse the proven route implementations, but do not register the legacy
 # worker or other engine submission endpoints.
 allowed = {"/tts/api/clone/profiles", "/tts/api/clone/profiles/{profile_id}",
-           "/tts/api/clone/jobs", "/tts/api/clone/jobs/{job_id}",
+           
            "/tts/clone/audio/{filename}",
            "/tts/api/clone/batches/{batch_id}/pause", "/tts/api/clone/batches/{batch_id}/resume",
            "/tts/api/clone/batches/{batch_id}/skip"}
@@ -155,7 +157,7 @@ def profile(payload: vc.CloneProfileCreate):
 def omni_payload(payload):
     if vc._language_base(payload.language) not in vc.OMNIVOICE_LANGUAGES:
         raise HTTPException(400, "Select a supported OmniVoice language")
-    return payload.model_copy(update={"engine":"omnivoice", "preset":"narration"})
+    return payload.model_copy(update={"engine":"omnivoice", "preset":"narration", "drive_folder":""})
 
 @app.post("/tts/api/clone/generate")
 def generate(payload: vc.CloneGenerateRequest):
@@ -168,7 +170,7 @@ def batch(payload: vc.CloneBatchRequest):
 @app.post("/tts/api/clone/jobs/{job_id}/{action}")
 def queue_action(job_id: str, action: str):
     """Serialize queue mutations against dispatcher and Drive claims."""
-    if action not in {"pause", "resume", "cancel", "retry", "retry-delivery"}:
+    if action not in {"pause", "resume", "cancel", "retry"}:
         raise HTTPException(404, "Unknown queue action")
     from voice_tenant import owner
     with vc.db() as con:
@@ -190,30 +192,80 @@ def queue_action(job_id: str, action: str):
             if not job["text_file"] or not job["text"]:
                 raise HTTPException(409, "Original narration is unavailable")
             con.execute("UPDATE jobs SET status='waiting_worker', started_at=NULL, finished_at=NULL, error='', queue_paused=0, queue_order_at=?, retries=retries+1, delivery_status='waiting_generation' WHERE job_id=?", (vc.utc_now(), job_id))
-        else:
-            if status != "completed" or delivery != "upload_failed":
-                raise HTTPException(409, "Only failed Drive delivery can be retried")
-            con.execute("UPDATE jobs SET delivery_status='pending', delivery_next_retry=0, drive_error='' WHERE job_id=?", (job_id,))
+
     return {"ok": True, "job_id": job_id, "action": action}
 
-@app.get("/tts/api/clone/drive-folders")
-def drive_folders():
-    import json
+
+class GroqKey(BaseModel):
+    key: str = Field(max_length=220)
+
+@app.get("/tts/api/clone/groq")
+def groq_status():
     from voice_tenant import owner
-    from voice_clone_drive_spooler import rclone, REMOTE, DRIVE_ROOT
-    prefix = "vs_" + owner() + "__"
-    try:
-        result = rclone(["lsjson", "--dirs-only", "--max-depth", "1", f"{REMOTE}:{DRIVE_ROOT}"], timeout=20)
-        items = json.loads(result.stdout)
-        if not isinstance(items, list):
-            raise ValueError("Invalid listing")
-        names = set()
-        for item in items:
-            name = item.get("Name", "") if isinstance(item, dict) else ""
-            if isinstance(name, str) and name.startswith(prefix):
-                short = name[len(prefix):]
-                if short and len(name) <= 180 and "/" not in short and chr(92) not in short and not any(ord(c)<32 for c in short):
-                    names.add(short)
-        return {"ok":True, "folders":sorted(names, key=str.casefold)}
-    except Exception:
-        raise HTTPException(503, "Drive folders unavailable; use automatic destination or enter a new folder")
+    return {"ok":True,"configured":groq.configured(owner())}
+
+@app.post("/tts/api/clone/groq")
+def groq_save(payload: GroqKey):
+    from voice_tenant import owner
+    return groq.save(owner(),payload.key)
+
+@app.delete("/tts/api/clone/groq")
+def groq_remove():
+    from voice_tenant import owner
+    return groq.remove(owner())
+
+@app.get("/tts/api/clone/jobs")
+def local_jobs(limit: int=100):
+    from voice_tenant import owner
+    with vc.db() as db:
+        rows=db.execute("""SELECT j.*,p.name profile_name,COALESCE(g.state,'disabled') transcription_status
+            FROM jobs j JOIN profiles p ON p.profile_id=j.profile_id
+            LEFT JOIN omni_groq_jobs g ON g.job_id=j.job_id WHERE j.owner_username=? AND p.owner_username=?
+            ORDER BY j.created_at DESC LIMIT ?""",(owner(),owner(),max(1,min(limit,100)))).fetchall()
+    items=[]
+    for r in rows:
+        v=vc._job_payload(r,r["profile_name"])
+        v.update(queue_paused=bool(r["queue_paused"]),transcription_status=r["transcription_status"],script=r["text"])
+        items.append(v)
+    return {"ok":True,"jobs":items}
+
+def owned_job(job_id):
+    from voice_tenant import owner
+    with vc.db() as db:
+        row=db.execute("SELECT j.*,COALESCE(g.state,'disabled') transcription_status FROM jobs j LEFT JOIN omni_groq_jobs g ON g.job_id=j.job_id WHERE j.job_id=? AND j.owner_username=?",(job_id,owner())).fetchone()
+    if not row:
+        raise HTTPException(404,"Narration not found")
+    return row
+
+@app.get("/tts/api/clone/jobs/{job_id}/download")
+def download(job_id: str):
+    r=owned_job(job_id)
+    path=vc.AUDIO_DIR/str(r["audio_file"] or "")
+    if r["status"]!="completed" or path.parent!=vc.AUDIO_DIR or not path.is_file():
+        raise HTTPException(404,"Audio unavailable")
+    return FileResponse(path,media_type="audio/wav",filename=(r["output_basename"] or job_id)+".wav")
+
+@app.get("/tts/api/clone/jobs/{job_id}/transcript")
+def transcript(job_id: str):
+    r=owned_job(job_id)
+    path=groq.transcript_path(job_id)
+    if r["transcription_status"]!="completed" or not path.is_file():
+        raise HTTPException(404,"Transcript unavailable")
+    return FileResponse(path,media_type="application/json",filename=(r["output_basename"] or job_id)+".json")
+
+@app.delete("/tts/api/clone/jobs/{job_id}")
+def delete_local(job_id: str):
+    from voice_tenant import owner
+    with vc.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        r=db.execute("SELECT * FROM jobs WHERE job_id=? AND owner_username=?",(job_id,owner())).fetchone()
+        if not r:
+            raise HTTPException(404,"Narration not found")
+        if r["status"]=="processing":
+            raise HTTPException(409,"Active remote generation cannot yet be cancelled; wait for completion")
+        db.execute("DELETE FROM jobs WHERE job_id=?",(job_id,))
+    if r["audio_file"]:
+        (vc.AUDIO_DIR/r["audio_file"]).unlink(missing_ok=True)
+    vc._cleanup_text_rel(str(r["text_file"] or ""))
+    groq.transcript_path(job_id).unlink(missing_ok=True)
+    return {"ok":True}
