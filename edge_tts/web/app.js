@@ -170,7 +170,7 @@
   function downloadButton(j,id){
     const waiting=transcribing(j), paired=j.transcription_status==="completed";
     const title=waiting?"Generating JSON":paired?"Download MP3 and JSON":j.transcription_status==="failed"?"JSON unavailable; download MP3":"Download MP3";
-    return '<button data-action="download" data-id="'+id+'" title="'+title+'" aria-label="'+title+'"'+(waiting?' disabled aria-busy="true"':"")+">'+(waiting?'<span class="download-spinner" aria-hidden="true"></span> ':"↓ ")+(paired||waiting?"Downloads":"Download")+"</button>";
+    return '<button data-action="download" data-id="'+id+'" title="'+title+'" aria-label="'+title+'"'+(waiting?' disabled aria-busy="true"':"")+'>'+(waiting?'<span class="download-spinner" aria-hidden="true"></span> ':"↓ ")+(paired||waiting?"Downloads":"Download")+"</button>";
   }
   const active = j => ["queued","processing","generating"].includes(j.status);
   function statusLabel(status){return ({queued:"Queued",processing:"Generating",generating:"Generating",completed:"Completed",failed:"Failed",cancelled:"Cancelled",paused:"Paused"})[status]||"Unknown";}
