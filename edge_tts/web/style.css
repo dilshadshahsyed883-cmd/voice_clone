@@ -51,3 +51,6 @@ button.primary.needs-voice,button.primary.needs-voice:hover:not(:disabled){opaci
 .groq-link:hover{opacity:1;text-decoration:underline;}
 .groq-dialog{width:min(360px,calc(100vw - 24px));}
 #groq-key{width:100%;box-sizing:border-box;padding:10px;}
+.download-spinner{display:inline-block;width:11px;height:11px;vertical-align:-1px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:download-spin .8s linear infinite;}
+@keyframes download-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.download-spinner{animation:none;}}
