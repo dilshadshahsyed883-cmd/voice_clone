@@ -179,3 +179,25 @@ class ExternalWorkerAdoptionTests(unittest.TestCase):
                     peer.side_effect=ValueError("OmniVoice must be stopped")
                     self.assertIsNone(wr.cb_dispatch_binding())
                     post.assert_not_called()
+
+
+class ChatterboxVariantReadinessTests(unittest.TestCase):
+    def test_accepts_turbo_and_flash_only_when_ready(self):
+        import worker_registry as wr
+        from unittest.mock import Mock
+        cb={"endpoint_url":"https://example.salad.cloud"}
+        keys={"salad_api_key":"key","api_token":"token"}
+        response=Mock(status_code=200)
+        with patch.object(wr.requests,"get",return_value=response):
+            for variant, engine, ready, expected in [
+                ("turbo","chatterbox",True,True),
+                ("flash","chatterbox",True,True),
+                ("flash","chatterbox",False,False),
+                ("other","chatterbox",True,False),
+                ("flash","omnivoice",True,False),
+            ]:
+                response.json.return_value={"engine":engine,"variant":variant,"ready":ready}
+                self.assertEqual(wr.cb_ready(cb,keys),expected)
+            response.status_code=503
+            response.json.return_value={"engine":"chatterbox","variant":"flash","ready":True}
+            self.assertFalse(wr.cb_ready(cb,keys))

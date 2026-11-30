@@ -104,7 +104,7 @@ def cb_ready(cb, keys):
     try:
         response = requests.get(cb["endpoint_url"] + "/readyz", headers={"Salad-Api-Key":keys["salad_api_key"],"Authorization":"Bearer "+keys["api_token"]}, timeout=(3,5), allow_redirects=False)
         payload = response.json()
-        return response.status_code == 200 and payload.get("ready") is True and payload.get("engine") == "chatterbox" and payload.get("variant") == "turbo"
+        return response.status_code == 200 and payload.get("ready") is True and payload.get("engine") == "chatterbox" and payload.get("variant") in {"turbo", "flash"}
     except (requests.RequestException, ValueError, KeyError, AttributeError):
         return False
 
