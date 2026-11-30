@@ -2,6 +2,8 @@
 import json
 import re
 import time
+from datetime import datetime
+from uuid import UUID
 import requests
 from typing import Literal
 
@@ -287,6 +289,7 @@ def cb_status():
             return {"ok": True, "state": "ready" if ready else state, "start_allowed": selected == "chatterbox" and state == "stopped" and not journal,
                     "stop_allowed": bool(journal and state in {"running", "deploying"} and not journal.get("stop_intent")),
                     "idle_remaining": max(0,60-int(time.time()-journal["idle_since"])) if journal.get("idle_since") else None,
+                    "progress": 100 if ready else journal.get("progress"), "reallocations": journal.get("attempts",0),
                     "detail": "" if journal or state=="stopped" else "Externally started worker; stop in Salad and start here for managed generation."}
         except (ValueError, requests.RequestException) as exc:
             return {"ok": True, "state": "Unverified", "start_allowed": False, "stop_allowed": False,
@@ -340,22 +343,67 @@ def chatterbox_stop():
 
 
 def qualification_tick():
-    """Managed Chatterbox worker: stop after 60 seconds of verified idle."""
+    """Managed worker: verified idle stop and the existing Salad download policy."""
+    from salad_lifecycle import get, post, percent
     try:
+        with vc.db() as con:
+            if not cb_journal(con):
+                return
         status=cb_status()
+        action=None
         with vc.db() as con:
             con.execute("BEGIN IMMEDIATE")
             journal=cb_journal(con)
             if not journal or journal.get("stop_intent"):
                 return
-            if status.get("state")!="ready" or con.execute("SELECT 1 FROM jobs WHERE engine='chatterbox' AND status IN ('waiting_worker','processing') LIMIT 1").fetchone():
-                if journal.pop("idle_since",None) is not None:
-                    cb_save_journal(con,journal)
+            path, headers, state, cb, keys=cb_binding(con)
+            if path!=journal.get("path"):
                 return
-            since=journal.setdefault("idle_since",time.time())
-            cb_save_journal(con,journal)
-            due=time.time()-since>=60
-        if due:
+            now=time.time()
+            busy=con.execute("SELECT 1 FROM jobs WHERE engine='chatterbox' AND status IN ('waiting_worker','processing') LIMIT 1").fetchone()
+            if state=="running" and status.get("state")=="ready":
+                journal["progress"]=100
+                journal["attempts"]=0
+                if busy:
+                    journal.pop("idle_since",None)
+                else:
+                    since=journal.setdefault("idle_since",now)
+                    if now-since>=60:
+                        action=("stop",None)
+                cb_save_journal(con,journal)
+            else:
+                journal.pop("idle_since",None)
+                if state not in {"running","deploying"}:
+                    cb_save_journal(con,journal)
+                    return
+                items=get(path+"/instances",headers).get("instances")
+                if not isinstance(items,list) or len(items)!=1:
+                    cb_save_journal(con,journal)
+                    return
+                item=items[0]
+                progress=percent(item.get("pulling_progress"))
+                journal["progress"]=progress
+                if item.get("state")=="downloading" and item.get("ready") is not True and progress is not None and progress<cb["threshold"] and not con.execute("SELECT 1 FROM jobs WHERE status='processing' LIMIT 1").fetchone():
+                    stamp=str(item.get("update_time") or "")
+                    when=datetime.fromisoformat(stamp.replace("Z","+00:00"))
+                    iid=str(UUID(item["id"]))
+                    identity=iid+"/"+str(UUID(item["machine_id"]))+"/"+str(item.get("version"))+"/"+stamp
+                    if when.tzinfo is not None and now-when.timestamp()>=cb["timer"] and journal.get("reallocated")!=identity and now>=journal.get("cooldown_until",0):
+                        if journal.get("attempts",0)>=3:
+                            until=journal.setdefault("cycle_after",now+300)
+                            if now>=until:
+                                journal["attempts"]=0
+                                journal.pop("cycle_after",None)
+                        if journal.get("attempts",0)<3:
+                            fresh=get(path+"/instances/"+iid,headers)
+                            p=percent(fresh.get("pulling_progress"))
+                            if all(fresh.get(k)==item.get(k) for k in ("id","machine_id","version","state","update_time")) and fresh.get("ready") is not True and p is not None and p<cb["threshold"]:
+                                journal.update(reallocated=identity,attempts=journal.get("attempts",0)+1,cooldown_until=now+30)
+                                action=("reallocate",iid)
+                cb_save_journal(con,journal)
+        if action and action[0]=="stop":
             cb_stop()
-    except (ValueError, requests.RequestException):
+        elif action and action[0]=="reallocate":
+            post(path+"/instances/"+action[1]+"/reallocate",headers)
+    except (ValueError, requests.RequestException, KeyError, TypeError, AttributeError):
         return

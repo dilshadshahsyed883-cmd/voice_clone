@@ -119,3 +119,26 @@ class ChatterboxAdapterTests(unittest.TestCase):
         chunks=_chatterbox_chunks(text)
         self.assertTrue(all(0<len(c)<=350 for c in chunks))
         self.assertEqual(" ".join(chunks),text)
+
+
+class ChatterboxLifecycleTests(unittest.TestCase):
+    def test_idle_stop_and_pending_job_barrier(self):
+        import worker_registry as wr
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            with patch.object(wr.vc,"ROOT",root), patch.object(wr.vc,"DB_PATH",root/"life.db"):
+                with wr.vc.db() as con:
+                    con.execute("CREATE TABLE jobs(engine TEXT,status TEXT)")
+                    wr.cb_save_journal(con,{"path":"/group","observed_active":True,"idle_since":1})
+                    con.execute("INSERT INTO jobs VALUES('chatterbox','waiting_worker')")
+                binding=("/group",{},"running",{}, {})
+                with patch.object(wr,"cb_binding",return_value=binding), patch.object(wr,"cb_status",return_value={"state":"ready"}), patch.object(wr,"cb_stop") as stop:
+                    wr.qualification_tick()
+                    stop.assert_not_called()
+                    with wr.vc.db() as con:
+                        con.execute("DELETE FROM jobs")
+                        j=wr.cb_journal(con)
+                        j["idle_since"]=1
+                        wr.cb_save_journal(con,j)
+                    wr.qualification_tick()
+                    stop.assert_called_once()

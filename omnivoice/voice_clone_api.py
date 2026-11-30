@@ -1661,6 +1661,11 @@ def queue_clone(payload: CloneGenerateRequest):
     try:
         text_rel = _write_text_sidecar(job_id, source_filename, text)
         with db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_worker_view'").fetchone():
+                selection=con.execute("SELECT worker FROM voice_worker_view WHERE id=1").fetchone()
+                if selection and selection[0]!=engine:
+                    raise HTTPException(409,"Worker selection changed; refresh and retry")
             profile = _load_profile_for_job(con, payload.profile_id, engine)
             category = _resolve_category(con, payload.category)
             row = _insert_job(
@@ -1705,6 +1710,11 @@ def queue_clone_batch(payload: CloneBatchRequest):
     rows: list[sqlite3.Row] = []
     try:
         with db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_worker_view'").fetchone():
+                selection=con.execute("SELECT worker FROM voice_worker_view WHERE id=1").fetchone()
+                if selection and selection[0]!=engine:
+                    raise HTTPException(409,"Worker selection changed; refresh and retry")
             profile = _load_profile_for_job(con, payload.profile_id, engine)
             category = _resolve_category(con, payload.category)
             for source_filename, stem, text, title in prepared:
