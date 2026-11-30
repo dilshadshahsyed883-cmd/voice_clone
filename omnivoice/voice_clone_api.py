@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 from voice_tenant import owner
 from pydantic import BaseModel, Field
 
-ROOT = Path(os.environ.get("VOICE_CLONE_ROOT", "/home/ubuntu/apps/kokoro_tts_test/data/voice_clone"))
+ROOT = Path(os.environ.get("VOICE_CLONE_ROOT", "/var/lib/omnivoice-web/data"))
 DB_PATH = ROOT / "clone.db"
 SAMPLES_DIR = ROOT / "samples"
 AUDIO_DIR = ROOT / "audio"
@@ -45,10 +45,10 @@ CHATTERBOX_LANGUAGES = {"ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "h
 OMNIVOICE_LANGUAGES = {"ar", "bn", "gu", "hi", "mr"}
 GPU_PRESETS = {"fast", "narration", "expressive"}
 WORKER_CONFIG_FILE = ROOT / "worker_config.json"
-DEFAULT_TOKEN_FILE = "/home/ubuntu/.config/voice_clone/worker_token"
+DEFAULT_TOKEN_FILE = "/var/lib/omnivoice-web/secrets/legacy_disabled"
 OMNIVOICE_CONFIG_FILE = ROOT / "omnivoice_worker_config.json"
-DEFAULT_OMNIVOICE_SALAD_KEY_FILE = "/home/ubuntu/.config/voice_clone/omnivoice_salad_api_key"
-DEFAULT_OMNIVOICE_API_TOKEN_FILE = "/home/ubuntu/.config/voice_clone/omnivoice_api_token"
+DEFAULT_OMNIVOICE_SALAD_KEY_FILE = "/var/lib/omnivoice-web/secrets/salad_key"
+DEFAULT_OMNIVOICE_API_TOKEN_FILE = "/var/lib/omnivoice-web/secrets/runtime_token"
 
 
 def _clean_worker_path(value: str, default: str) -> str:

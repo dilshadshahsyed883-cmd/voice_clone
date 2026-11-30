@@ -536,10 +536,8 @@ def _omnivoice_audio(worker: str, job: dict, sample: Path) -> tuple[bytes, str]:
     return _merge_omnivoice_wavs(audio_parts), "wav"
 
 def process_one():
-    indic_worker = WORKER_URL()
-    indic_online = False
-    if indic_worker:
-        indic_online, _ = worker_health(timeout_seconds=8.0)
+    indic_worker = ""
+    indic_online = False  # Standalone OmniVoice never dispatches legacy engines.
 
     omni_cfg = effective_omnivoice_config()
     omni_worker = str(omni_cfg.get("endpoint_url") or "")

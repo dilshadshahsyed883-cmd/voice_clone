@@ -9,14 +9,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(os.environ.get("VOICE_CLONE_ROOT", "/home/ubuntu/apps/kokoro_tts_test/data/voice_clone"))
+ROOT = Path(os.environ.get("VOICE_CLONE_ROOT", "/var/lib/omnivoice-web/data"))
 DB_PATH = ROOT / "clone.db"
 AUDIO_DIR = ROOT / "audio"
 TEXT_DIR = ROOT / "text"
 RCLONE = os.environ.get("KOKORA_RCLONE_BIN", "/usr/bin/rclone")
-RCLONE_CONFIG = os.environ.get("KOKORA_RCLONE_CONFIG", "/home/ubuntu/.config/masterctl/rclone.conf")
+RCLONE_CONFIG = os.environ.get("KOKORA_RCLONE_CONFIG", "/var/lib/omnivoice-web/secrets/rclone.conf")
 REMOTE = os.environ.get("KOKORA_DRIVE_REMOTE", "gdrive")
-DRIVE_ROOT = os.environ.get("KOKORA_DRIVE_ROOT", "Kokora TTS Outputs").strip("/")
+DRIVE_ROOT = os.environ.get("KOKORA_DRIVE_ROOT", "OmniVoice Outputs").strip("/")
 POLL_SECONDS = 2.0
 RATE_MARKERS = ("429", "rate limit", "ratelimit", "quota", "too many requests", "user rate limit")
 
