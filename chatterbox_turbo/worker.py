@@ -3,6 +3,7 @@ import asyncio
 import base64
 import binascii
 import io
+import logging
 import os
 import secrets
 import tempfile
@@ -23,6 +24,8 @@ MODEL_DIR = os.getenv("CHATTERBOX_MODEL_DIR", "/opt/models/chatterbox-turbo")
 TOKEN = os.getenv("CHATTERBOX_API_TOKEN", "")
 model = None
 ready = False
+startup_error = None
+logger = logging.getLogger(__name__)
 jobs = {}
 tasks = set()
 lane = asyncio.Lock()
@@ -38,7 +41,13 @@ def load():
     from chatterbox.tts_turbo import ChatterboxTurboTTS
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA required")
+    from model_assets import verify
+    verify()
     m = ChatterboxTurboTTS.from_local(MODEL_DIR, device="cuda")
+    with torch.inference_mode():
+        wav = m.generate("This is the Chatterbox Turbo GPU startup verification.")
+    if wav.numel() == 0 or not torch.isfinite(wav).all() or not torch.any(wav):
+        raise RuntimeError("GPU startup audio failed validation")
     return m
 
 @asynccontextmanager
@@ -48,9 +57,13 @@ async def lifespan(app):
         raise RuntimeError("Configure a dedicated CHATTERBOX_API_TOKEN (20+ characters)")
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     async def initialize():
-        global model, ready
-        model = await asyncio.to_thread(load)
-        ready = True
+        global model, ready, startup_error
+        try:
+            model = await asyncio.to_thread(load)
+            ready = True
+        except Exception:
+            logger.exception("GPU startup failed")
+            startup_error = "GPU startup verification failed"
     startup = asyncio.create_task(initialize())
     try:
         yield
@@ -70,7 +83,7 @@ class Job(BaseModel):
 @app.get("/health")
 @app.get("/healthz")
 def health():
-    return {"ok": True, "ready": ready, "engine": "chatterbox", "variant": "turbo"}
+    return {"ok": True, "ready": ready, "engine": "chatterbox", "variant": "turbo", "error": startup_error}
 
 @app.get("/ready")
 @app.get("/readyz")
@@ -83,11 +96,11 @@ def validate_audio(encoded):
         if len(raw) > 12 * 1024 * 1024:
             raise ValueError()
         info = sf.info(io.BytesIO(raw))
-        if info.format != "WAV" or not 1 <= info.channels <= 2 or not 8000 <= info.samplerate <= 48000 or not 3 <= info.duration <= 30:
+        if info.format != "WAV" or not 1 <= info.channels <= 2 or not 8000 <= info.samplerate <= 48000 or not 5 < info.duration <= 30:
             raise ValueError()
         return raw
     except (ValueError, binascii.Error, RuntimeError):
-        raise HTTPException(422, "Use a valid 3–30 second WAV reference, maximum 12 MB") from None
+        raise HTTPException(422, "Use a valid over 5 and up to 30 second WAV reference, maximum 12 MB") from None
 
 def synthesize(text, raw, output, speed):
     import subprocess
