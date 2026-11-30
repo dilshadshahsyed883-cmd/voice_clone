@@ -44,6 +44,9 @@ def main():
                 expect(page.locator("#count")).to_contain_text("14 /")
                 page.locator("#tab-voices").click()
                 expect(page.locator("#voices")).to_be_visible()
+                assert page.locator(".clone-fields #name").count() == 1
+                assert page.locator(".clone-fields #clone-lang").count() == 1
+                assert page.locator(".clone-upload #consent").count() == 1
                 expect(page.locator("#transcribe-reference")).to_be_visible()
                 expect(page.locator("#design-name")).to_have_count(0)
                 expect(page.locator("#production")).to_be_hidden()
