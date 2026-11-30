@@ -7,6 +7,8 @@ import secrets
 import subprocess
 import tempfile
 import time
+import threading
+REFERENCE_LOCK = threading.Lock()
 from pathlib import Path
 import requests
 from cryptography.fernet import Fernet
@@ -162,3 +164,39 @@ def main():
 
 if __name__=="__main__":
     main()
+
+def reference_text(owner,raw,filename,language):
+    """Consent-gated short reference transcription, independent of GPU."""
+    with vc.db() as db:
+        row=db.execute("SELECT encrypted FROM omni_groq_keys WHERE owner=?",(owner,)).fetchone()
+    if not row:
+        raise HTTPException(409,"Configure Groq in Production settings")
+    if not raw or len(raw)>vc.MAX_SAMPLE_BYTES or Path(filename).suffix.lower().lstrip(".") not in vc.ALLOWED_SAMPLE_EXTS:
+        raise HTTPException(400,"Invalid reference audio or exceeds 12 MB")
+    if not REFERENCE_LOCK.acquire(blocking=False):
+        raise HTTPException(429,"Reference transcription busy")
+    try:
+        with tempfile.TemporaryDirectory(dir=vc.TMP_DIR) as tmp:
+            src=Path(tmp)/("reference"+Path(filename).suffix.lower())
+            src.write_bytes(raw)
+            upload=Path(tmp)/"reference.mp3"
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(src),"-vn","-t","121","-ac","1","-ar","16000","-b:a","48k",str(upload)],check=True,timeout=90,capture_output=True)
+            duration=vc._probe_duration(upload)
+            if not 2<=duration<=120:
+                raise HTTPException(400,"Reference audio must be between 2 and 120 seconds")
+            key=cipher().decrypt(row["encrypted"]).decode("ascii")
+            with client() as s, upload.open("rb") as f:
+                r=s.post(BASE+"/audio/transcriptions",headers={"Authorization":"Bearer "+key},files=[("file",("reference.mp3",f,"audio/mpeg")),("model",(None,MODEL)),("language",(None,language)),("response_format",(None,"json"))],timeout=(10,120),allow_redirects=False)
+            if r.status_code!=200 or len(r.content)>MAX_JSON:
+                raise HTTPException(502,"Groq reference transcription failed")
+            data=r.json()
+            text=data.get("text","").strip() if isinstance(data,dict) and isinstance(data.get("text"),str) else ""
+            if not text or len(text)>3000:
+                raise HTTPException(422,"Reference transcript empty or exceeds 3000 characters")
+            return text
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(502,"Reference transcription unavailable") from None
+    finally:
+        REFERENCE_LOCK.release()

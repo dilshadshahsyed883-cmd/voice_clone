@@ -38,6 +38,13 @@ class WebContract(unittest.TestCase):
                     from unittest.mock import Mock
                     self.assertEqual(client.get("/tts/api/clone/drive-folders").status_code, 404)
                     self.assertFalse(client.get("/tts/api/clone/groq").json()["configured"])
+                    self.assertEqual(client.post("/tts/api/clone/omnivoice/design/preview",headers=headers,json={}).status_code,404)
+                    payload_ref={"audio_base64":"YQ==","source_filename":"ref.wav","language":"hi","consent":False}
+                    self.assertEqual(client.post("/tts/api/clone/profiles/transcribe",headers=headers,json=payload_ref).status_code,400)
+                    payload_ref["consent"]=True
+                    self.assertEqual(client.post("/tts/api/clone/profiles/transcribe",headers=headers,json=payload_ref).status_code,409)
+                    with patch("groq_local.reference_text",return_value="Reference text"):
+                        self.assertEqual(client.post("/tts/api/clone/profiles/transcribe",headers=headers,json=payload_ref).json()["text"],"Reference text")
                     from process_lock import acquire
                     first = acquire(temp, "test-lane")
                     try:

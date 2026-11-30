@@ -1,5 +1,10 @@
 name: OmniVoice source tests (no deployment)
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'omnivoice/**'
+      - '.github/workflows/omnivoice-source-tests.yml'
   pull_request:
     paths:
       - 'omnivoice/**'

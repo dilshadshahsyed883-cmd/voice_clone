@@ -145,7 +145,7 @@ allowed = {"/tts/api/clone/profiles",
            "/tts/api/clone/batches/{batch_id}/pause", "/tts/api/clone/batches/{batch_id}/resume",
            "/tts/api/clone/batches/{batch_id}/skip"}
 for route in vc.router.routes:
-    if isinstance(route, APIRoute) and (route.path.startswith("/tts/api/clone/omnivoice/") or route.path in allowed):
+    if isinstance(route, APIRoute) and ((route.path.startswith("/tts/api/clone/omnivoice/") and not route.path.startswith("/tts/api/clone/omnivoice/design/")) or route.path in allowed):
         if route.path == "/tts/api/clone/profiles" and "POST" in route.methods:
             continue
         app.router.routes.append(route)
@@ -360,4 +360,52 @@ def delete_profile_local(profile_id: str):
             raise HTTPException(409,"Delete associated narrations first")
         db.execute("DELETE FROM profiles WHERE profile_id=?",(profile_id,))
     (vc.SAMPLES_DIR/row["sample_file"]).unlink(missing_ok=True)
+    return {"ok":True}
+
+class ReferenceTranscription(BaseModel):
+    audio_base64: str = Field(min_length=1,max_length=16777216)
+    source_filename: str = Field(min_length=1,max_length=180)
+    language: str = Field(max_length=16)
+    consent: bool = False
+
+@app.post("/tts/api/clone/profiles/transcribe")
+def transcribe_reference(payload: ReferenceTranscription):
+    import base64
+    from voice_tenant import owner
+    if not payload.consent:
+        raise HTTPException(400,"Permission confirmation required")
+    language=vc._language_base(payload.language)
+    if language not in vc.OMNIVOICE_LANGUAGES:
+        raise HTTPException(400,"Unsupported reference language")
+    try:
+        raw=base64.b64decode(payload.audio_base64,validate=True)
+    except Exception:
+        raise HTTPException(400,"Invalid reference audio") from None
+    return {"ok":True,"text":groq.reference_text(owner(),raw,payload.source_filename,language)}
+
+@app.get("/tts/api/clone/profiles/{profile_id}/audio")
+def profile_audio(profile_id: str):
+    from voice_tenant import owner
+    with vc.db() as db:
+        row=db.execute("SELECT sample_file FROM profiles WHERE profile_id=? AND owner_username=?",(profile_id,owner())).fetchone()
+    if not row:
+        raise HTTPException(404,"Profile not found")
+    path=vc.SAMPLES_DIR/row["sample_file"]
+    if path.parent!=vc.SAMPLES_DIR or path.is_symlink() or not path.is_file():
+        raise HTTPException(404,"Reference audio unavailable")
+    return FileResponse(path,media_type="audio/wav")
+
+class ProfileRename(BaseModel):
+    name: str = Field(min_length=1,max_length=80)
+
+@app.patch("/tts/api/clone/profiles/{profile_id}")
+def rename_profile(profile_id: str,payload: ProfileRename):
+    from voice_tenant import owner
+    name=payload.name.strip()
+    if not name or any(ord(c)<32 for c in name):
+        raise HTTPException(422,"Enter a valid profile name")
+    with vc.db() as db:
+        changed=db.execute("UPDATE profiles SET name=? WHERE profile_id=? AND owner_username=?",(name,profile_id,owner())).rowcount
+        if not changed:
+            raise HTTPException(404,"Profile not found")
     return {"ok":True}
