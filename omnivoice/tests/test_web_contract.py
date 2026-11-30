@@ -39,7 +39,7 @@ class WebContract(unittest.TestCase):
                     self.assertEqual(client.get("/tts/api/clone/drive-folders").status_code, 404)
                     self.assertFalse(client.get("/tts/api/clone/groq").json()["configured"])
                     self.assertEqual(client.post("/tts/api/clone/omnivoice/design/preview",headers=headers,json={}).status_code,404)
-                    payload_ref={"audio_base64":"YQ==","source_filename":"ref.wav","language":"hi","consent":False}
+                    payload_ref={"audio_base64":"YQ==","source_filename":"ref.wav","language":"en","consent":False}
                     self.assertEqual(client.post("/tts/api/clone/profiles/transcribe",headers=headers,json=payload_ref).status_code,400)
                     payload_ref["consent"]=True
                     self.assertEqual(client.post("/tts/api/clone/profiles/transcribe",headers=headers,json=payload_ref).status_code,409)
@@ -60,6 +60,12 @@ class WebContract(unittest.TestCase):
                         self.assertEqual(queue.call_args.args[0].engine, "omnivoice")
                         self.assertEqual(queue.call_args.args[0].drive_folder, "")
                         payload["language"] = "en"
+                        self.assertEqual(client.post("/tts/api/clone/generate", headers=headers, json=payload).status_code, 200)
+                        self.assertEqual(queue.call_args.args[0].language, "en")
+                        payload["language"] = "auto"
+                        self.assertEqual(client.post("/tts/api/clone/generate", headers=headers, json=payload).status_code, 200)
+                        self.assertEqual(queue.call_args.args[0].language, "en")
+                        payload["language"] = "xx"
                         self.assertEqual(client.post("/tts/api/clone/generate", headers=headers, json=payload).status_code, 400)
                     with web.vc.db() as con:
                         con.execute("INSERT INTO profiles(profile_id,name,source_filename,sample_file,sample_sha256,duration_seconds,created_at,owner_username,engine_pref) VALUES('CLV-TEST0000','Test','test.wav','test.wav','sha',3,'now','testowner','omnivoice')")

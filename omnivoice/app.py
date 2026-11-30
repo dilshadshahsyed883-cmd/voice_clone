@@ -152,12 +152,13 @@ for route in vc.router.routes:
 
 @app.post("/tts/api/clone/profiles")
 def profile(payload: vc.CloneProfileCreate):
-    return vc.create_profile(payload.model_copy(update={"engine_pref":"omnivoice"}))
+    return vc.create_profile(payload.model_copy(update={"engine_pref":"omnivoice", "reference_language":"en" if payload.reference_language=="auto" else payload.reference_language}))
 
 def omni_payload(payload):
-    if vc._language_base(payload.language) not in vc.OMNIVOICE_LANGUAGES:
+    language="en" if vc._language_base(payload.language)=="auto" else vc._language_base(payload.language)
+    if language not in vc.OMNIVOICE_LANGUAGES:
         raise HTTPException(400, "Select a supported OmniVoice language")
-    return payload.model_copy(update={"engine":"omnivoice", "preset":"narration", "drive_folder":""})
+    return payload.model_copy(update={"engine":"omnivoice", "preset":"narration", "drive_folder":"", "language":language})
 
 @app.post("/tts/api/clone/generate")
 def generate(payload: vc.CloneGenerateRequest):

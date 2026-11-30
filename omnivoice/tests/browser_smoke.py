@@ -40,10 +40,12 @@ def main():
                 page.locator("#submit").click()
                 expect(page).to_have_url(url+"/")
                 expect(page.locator("#production")).to_be_visible()
+                expect(page.locator("#lang")).to_have_value("en")
                 page.locator("#script").fill("Test narration")
                 expect(page.locator("#count")).to_contain_text("14 /")
                 page.locator("#tab-voices").click()
                 expect(page.locator("#voices")).to_be_visible()
+                expect(page.locator("#clone-lang")).to_have_value("en")
                 assert page.locator(".clone-fields #name").count() == 1
                 assert page.locator(".clone-fields #clone-lang").count() == 1
                 assert page.locator(".clone-upload #consent").count() == 1
