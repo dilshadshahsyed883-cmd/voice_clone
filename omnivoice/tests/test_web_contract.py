@@ -54,6 +54,23 @@ class WebContract(unittest.TestCase):
                     self.assertEqual(action("cancel").status_code, 409)
                     self.assertEqual(action("retry").status_code, 409)
                     self.assertFalse(Path(temp, "salad").exists())
+                    from salad_lifecycle import tick
+                    from unittest.mock import Mock
+                    with web.vc.db() as con:
+                        con.execute("UPDATE jobs SET status='waiting_worker' WHERE job_id='CLJ-TEST0000'")
+                    image = "ghcr.io/example/omnivoice@sha256:" + "a"*64
+                    env = {"OMNI_SALAD_AUTO_START":"1", "OMNI_SALAD_DEDICATED":"1",
+                           "OMNI_SALAD_ORGANIZATION":"org", "OMNI_SALAD_PROJECT":"project",
+                           "OMNI_SALAD_CONTAINER_GROUP":"omni", "OMNI_SALAD_IMAGE":image}
+                    group = Mock(status_code=200)
+                    group.json.return_value = {"replicas":1, "autostart_policy":False,
+                        "container":{"image":image}, "current_state":{"status":"stopped"}}
+                    with patch.dict(os.environ, env), patch("salad_lifecycle.effective_omnivoice_config", return_value={"endpoint_url":"https://example.salad.cloud"}), patch("salad_lifecycle._read_secret", return_value="test"), patch("salad_lifecycle.requests.get", return_value=group), patch("salad_lifecycle.requests.post", return_value=Mock(status_code=202)) as post:
+                        with patch("salad_lifecycle.LAST_POLL", 0):
+                            tick()
+                        with patch("salad_lifecycle.LAST_POLL", 0):
+                            tick()
+                        self.assertEqual(post.call_count, 1)
 
 if __name__ == "__main__":
     unittest.main()

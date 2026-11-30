@@ -10,6 +10,7 @@ import wave
 from pathlib import Path
 
 import requests
+from salad_lifecycle import tick as lifecycle_tick
 
 from voice_clone_api import (
     AUDIO_DIR,
@@ -619,6 +620,7 @@ def main():
     init_storage()
     while True:
         try:
+            lifecycle_tick()
             worked = process_one()
             time.sleep(0.5 if worked else POLL_SECONDS)
         except KeyboardInterrupt:
