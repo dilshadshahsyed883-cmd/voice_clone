@@ -6,6 +6,8 @@ Private single-operator preview, not a production release. Run from this directo
 
 Start from this directory: uvicorn app:app --host 127.0.0.1 --port 18877. Dispatcher: python voice_clone_dispatcher.py. Spooler: python voice_clone_drive_spooler.py. Port 18877 is reserved according to the VPS infrastructure report dated 2026-11-30. DNS, Nginx and TLS are reported ready; do not recreate them. Existing Edge TTS untouched.
 
-Remaining: verify systemd service paths/user against the provisioned host, independent session login, voice design runtime testing, queue pause/retry/cancel, Drive folder browser, Salad automatic lifecycle, runtime smoke and production cutover. No live changes authorized by this draft commit.
+Remaining: verify systemd service paths/user against the provisioned host, independent session login, voice design runtime testing, active remote cancellation (runtime API missing), Drive folder browser, Salad automatic lifecycle, runtime smoke and production cutover. No live changes authorized by this draft commit.
 
 See deploy/README.md for the offline deployment contract. The source-only CI does not SSH, deploy, or build a GPU image.
+
+Queue actions: pause/resume/cancel waiting jobs, retry failed/cancelled generation and retry failed Drive delivery. Active remote jobs cannot be cancelled safely by the current runtime. No regeneration occurs when retrying delivery.

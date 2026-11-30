@@ -71,7 +71,9 @@ def home():
 # worker or other engine submission endpoints.
 allowed = {"/tts/api/clone/profiles", "/tts/api/clone/profiles/{profile_id}",
            "/tts/api/clone/jobs", "/tts/api/clone/jobs/{job_id}",
-           "/tts/clone/audio/{filename}"}
+           "/tts/clone/audio/{filename}",
+           "/tts/api/clone/batches/{batch_id}/pause", "/tts/api/clone/batches/{batch_id}/resume",
+           "/tts/api/clone/batches/{batch_id}/skip"}
 for route in vc.router.routes:
     if isinstance(route, APIRoute) and (route.path.startswith("/tts/api/clone/omnivoice/") or route.path in allowed):
         if route.path == "/tts/api/clone/profiles" and "POST" in route.methods:
@@ -94,3 +96,34 @@ def generate(payload: vc.CloneGenerateRequest):
 @app.post("/tts/api/clone/batch")
 def batch(payload: vc.CloneBatchRequest):
     return vc.queue_clone_batch(omni_payload(payload))
+
+@app.post("/tts/api/clone/jobs/{job_id}/{action}")
+def queue_action(job_id: str, action: str):
+    """Serialize queue mutations against dispatcher and Drive claims."""
+    if action not in {"pause", "resume", "cancel", "retry", "retry-delivery"}:
+        raise HTTPException(404, "Unknown queue action")
+    from voice_tenant import owner
+    with vc.db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        job = con.execute("SELECT * FROM jobs WHERE job_id=? AND owner_username=? AND engine='omnivoice'", (job_id, owner())).fetchone()
+        if not job:
+            raise HTTPException(404, "Job not found")
+        status, delivery = job["status"], job["delivery_status"]
+        if action in {"pause", "resume", "cancel"}:
+            if status != "waiting_worker":
+                raise HTTPException(409, "Only waiting jobs can be paused, resumed or cancelled")
+            if action == "cancel":
+                con.execute("UPDATE jobs SET status='cancelled', finished_at=?, queue_paused=0, delivery_status='not_applicable' WHERE job_id=?", (vc.utc_now(), job_id))
+            else:
+                con.execute("UPDATE jobs SET queue_paused=? WHERE job_id=?", (int(action == "pause"), job_id))
+        elif action == "retry":
+            if status not in {"failed", "cancelled"} or job["audio_file"] or job["drive_remote"] or job["drive_text_remote"]:
+                raise HTTPException(409, "Only failed or cancelled, undelivered jobs can be regenerated")
+            if not job["text_file"] or not job["text"]:
+                raise HTTPException(409, "Original narration is unavailable")
+            con.execute("UPDATE jobs SET status='waiting_worker', started_at=NULL, finished_at=NULL, error='', queue_paused=0, queue_order_at=?, retries=retries+1, delivery_status='waiting_generation' WHERE job_id=?", (vc.utc_now(), job_id))
+        else:
+            if status != "completed" or delivery != "upload_failed":
+                raise HTTPException(409, "Only failed Drive delivery can be retried")
+            con.execute("UPDATE jobs SET delivery_status='pending', delivery_next_retry=0, drive_error='' WHERE job_id=?", (job_id,))
+    return {"ok": True, "job_id": job_id, "action": action}

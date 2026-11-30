@@ -88,12 +88,13 @@ def _claim_job(indic_online: bool, omnivoice_online: bool):
         "ORDER BY COALESCE(NULLIF(j.queue_order_at,''),j.created_at) ASC, j.created_at ASC, j.rowid ASC LIMIT 1"
     )
     with db() as con:
+        con.execute("BEGIN IMMEDIATE")
         row = con.execute(sql, tuple(params)).fetchone()
         if not row:
             return None
         updated = con.execute(
             "UPDATE jobs SET status='processing',started_at=?,error='' "
-            "WHERE job_id=? AND status='waiting_worker'",
+            "WHERE job_id=? AND status='waiting_worker' AND COALESCE(queue_paused,0)=0",
             (utc_now(), str(row["job_id"]))
         ).rowcount
         if updated != 1:
