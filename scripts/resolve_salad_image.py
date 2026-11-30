@@ -62,7 +62,7 @@ def main():
         yaml = workflow.read_text()
         assert cfg["source_branch"] in yaml and image["tag_prefix"] in yaml, "workflow tag or branch mismatch"
     else:
-        assert image is None and cfg["engine"] is None, "non-model branch cannot auto-deploy an image"
+        assert cfg["image"] is None and cfg["engine"] is None, "non-model branch cannot auto-deploy an image"
     if args.sha:
         if cfg["branch_role"] != "model" and not (images and args.engine):
             parser.error("index/feature branch has no independently published model image")
