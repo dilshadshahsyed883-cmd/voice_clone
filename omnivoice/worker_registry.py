@@ -18,6 +18,18 @@ class WorkerSelection(BaseModel):
     worker: Engine
 
 
+class ChatterboxPatch(BaseModel):
+    endpoint_url: str | None = Field(default=None, min_length=8, max_length=500)
+    organization: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
+    project: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
+    group: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
+    threshold: int | None = Field(default=None, ge=1, le=100)
+    timer: int | None = Field(default=None, ge=5, le=600)
+    exclusive: bool | None = None
+    salad_api_key: str = Field(default="", max_length=4096)
+    api_token: str = Field(default="", max_length=4096)
+
+
 class ChatterboxConfig(BaseModel):
     endpoint_url: str = Field(min_length=8, max_length=500)
     organization: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
@@ -81,24 +93,33 @@ def select_worker(payload: WorkerSelection):
 
 @router.post("/workers/chatterbox/config")
 def save_chatterbox(payload: ChatterboxConfig):
+    return patch_chatterbox(ChatterboxPatch(**payload.model_dump()))
+
+
+@router.patch("/workers/chatterbox/config")
+def patch_chatterbox(payload: ChatterboxPatch):
     from salad_lifecycle import settings as omni_lifecycle_settings
-    try:
-        endpoint = vc._validate_salad_endpoint(payload.endpoint_url)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
-    if endpoint != "https://" + endpoint.split("://", 1)[1].split("/", 1)[0]:
-        raise HTTPException(400, "Use the dedicated Salad gateway root URL")
-    config = payload.model_dump(exclude={"salad_api_key", "api_token"})
-    config["endpoint_url"] = endpoint
+    changes = payload.model_dump(exclude_none=True, exclude={"salad_api_key", "api_token"})
+    if "endpoint_url" in changes:
+        try:
+            endpoint = vc._validate_salad_endpoint(changes["endpoint_url"])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if endpoint != "https://" + endpoint.split("://", 1)[1].split("/", 1)[0]:
+            raise HTTPException(400, "Use the dedicated Salad gateway root URL")
+        changes["endpoint_url"] = endpoint
     with vc.db() as con:
         con.execute("BEGIN IMMEDIATE")
         migrate(con)
+        row = con.execute("SELECT value FROM voice_worker_staged WHERE worker='chatterbox'").fetchone()
+        config = {**DEFAULT, **(json.loads(row[0]) if row else {}), **changes}
+        endpoint = config["endpoint_url"]
         omni = vc.effective_omnivoice_config()
         omni_endpoint = str(omni.get("saved_endpoint_url") or omni.get("endpoint_url") or "").rstrip("/")
         if omni_endpoint and endpoint == omni_endpoint:
             raise HTTPException(409, "Chatterbox must use a separate Salad endpoint")
         old = omni_lifecycle_settings(con)
-        if all(config[k] == old.get(k) for k in ("organization", "project", "group")):
+        if all(config[k] and config[k] == old.get(k) for k in ("organization", "project", "group")):
             raise HTTPException(409, "Chatterbox must use a separate Salad container group")
         keys = secrets()
         for field in ("salad_api_key", "api_token"):

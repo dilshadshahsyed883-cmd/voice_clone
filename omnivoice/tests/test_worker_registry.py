@@ -28,6 +28,10 @@ class WorkerRegistryTests(unittest.TestCase):
                 self.assertEqual(wr.secrets()["api_token"], "token-test")
                 wr.select_worker(wr.WorkerSelection(worker="omnivoice"))
                 self.assertEqual(wr.get_workers()["chatterbox"]["group"], "cb")
+                wr.patch_chatterbox(wr.ChatterboxPatch(timer=25))
+                self.assertEqual(wr.get_workers()["chatterbox"]["timer"], 25)
+                self.assertEqual(wr.get_workers()["chatterbox"]["endpoint_url"], "https://cb.salad.cloud")
+                self.assertEqual(wr.secrets()["api_token"], "token-test")
                 with self.assertRaises(HTTPException):
                     wr.save_chatterbox(wr.ChatterboxConfig(**{**data, "endpoint_url":"https://omni.salad.cloud"}))
                 with self.assertRaises(HTTPException):
