@@ -145,7 +145,7 @@ allowed = {"/tts/api/clone/profiles",
            "/tts/api/clone/batches/{batch_id}/pause", "/tts/api/clone/batches/{batch_id}/resume",
            "/tts/api/clone/batches/{batch_id}/skip"}
 for route in vc.router.routes:
-    if isinstance(route, APIRoute) and ((route.path.startswith("/tts/api/clone/omnivoice/") and not route.path.startswith("/tts/api/clone/omnivoice/design/")) or route.path in allowed):
+    if isinstance(route, APIRoute) and ((route.path.startswith("/tts/api/clone/omnivoice/") and not route.path.startswith("/tts/api/clone/omnivoice/design/") and not route.path.endswith("/test-generation")) or route.path in allowed):
         if route.path == "/tts/api/clone/profiles" and "POST" in route.methods:
             continue
         app.router.routes.append(route)
@@ -409,3 +409,17 @@ def rename_profile(profile_id: str,payload: ProfileRename):
         if not changed:
             raise HTTPException(404,"Profile not found")
     return {"ok":True}
+
+@app.get("/tts/api/clone/gpu-lifecycle")
+def gpu_lifecycle_status():
+    from salad_lifecycle import status
+    return status()
+
+@app.post("/tts/api/clone/gpu-lifecycle/start")
+def gpu_lifecycle_start():
+    import requests
+    from salad_lifecycle import manual_start
+    try:
+        return manual_start()
+    except (ValueError,requests.RequestException):
+        raise HTTPException(409,"Start not confirmed. Check dedicated group configuration and Salad state; do not repeat an uncertain start.") from None

@@ -87,23 +87,23 @@ class WebContract(unittest.TestCase):
                             self.assertFalse(web.vc.omnivoice_worker_health()[0])
                         with patch.object(web.vc.requests, "get", return_value=Mock(status_code=200, **{"json.return_value":{"ready":True}})):
                             self.assertTrue(web.vc.omnivoice_worker_health()[0])
-                    from salad_lifecycle import tick
+                    from salad_lifecycle import tick, manual_start
                     from unittest.mock import Mock
                     with web.vc.db() as con:
                         con.execute("UPDATE jobs SET status='waiting_worker' WHERE job_id='CLJ-TEST0000'")
-                    image = "ghcr.io/example/omnivoice@sha256:" + "a"*64
-                    env = {"OMNI_SALAD_AUTO_START":"1", "OMNI_SALAD_DEDICATED":"1",
-                           "OMNI_SALAD_ORGANIZATION":"org", "OMNI_SALAD_PROJECT":"project",
-                           "OMNI_SALAD_CONTAINER_GROUP":"omni", "OMNI_SALAD_IMAGE":image}
-                    group = Mock(status_code=200)
-                    group.json.return_value = {"replicas":1, "autostart_policy":False,
-                        "container":{"image":image}, "current_state":{"status":"stopped"}}
-                    with patch.dict(os.environ, env), patch("salad_lifecycle.effective_omnivoice_config", return_value={"endpoint_url":"https://example.salad.cloud"}), patch("salad_lifecycle._read_secret", return_value="test"), patch("salad_lifecycle.requests.get", return_value=group), patch("salad_lifecycle.requests.post", return_value=Mock(status_code=202)) as post:
-                        with patch("salad_lifecycle.LAST_POLL", 0):
+                    image="ghcr.io/example/omnivoice@sha256:"+"a"*64
+                    env={"OMNI_SALAD_DEDICATED":"1","OMNI_SALAD_ORGANIZATION":"org","OMNI_SALAD_PROJECT":"project","OMNI_SALAD_CONTAINER_GROUP":"omni","OMNI_SALAD_IMAGE":image,"OMNI_SALAD_ENDPOINT":"https://example.salad.cloud","OMNI_SALAD_EXCLUSIVE":"1"}
+                    group=Mock(status_code=200)
+                    group.json.return_value={"replicas":1,"autostart_policy":False,"container":{"image":image},"current_state":{"status":"stopped"}}
+                    with patch.dict(os.environ,env),patch("salad_lifecycle.effective_omnivoice_config",return_value={"endpoint_url":"https://example.salad.cloud"}),patch("salad_lifecycle._read_secret",return_value="test"),patch("salad_lifecycle.requests.get",return_value=group),patch("salad_lifecycle.requests.post",return_value=Mock(status_code=202)) as post:
+                        with patch("salad_lifecycle.LAST_POLL",0):
                             tick()
-                        with patch("salad_lifecycle.LAST_POLL", 0):
-                            tick()
-                        self.assertEqual(post.call_count, 1)
+                        self.assertEqual(post.call_count,0)
+                        manual_start()
+                        self.assertEqual(post.call_count,1)
+                        with self.assertRaises(ValueError):
+                            manual_start()
+                        self.assertEqual(post.call_count,1)
                     key="gsk_"+"a"*40
                     with patch("groq_local.client") as session:
                         session.return_value.__enter__.return_value.get.return_value=Mock(status_code=200)

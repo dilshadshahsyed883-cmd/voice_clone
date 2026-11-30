@@ -10,7 +10,7 @@ import wave
 from pathlib import Path
 
 import requests
-from salad_lifecycle import tick as lifecycle_tick
+from salad_lifecycle import tick as lifecycle_tick, before_claim, completed as lifecycle_completed
 
 from voice_clone_api import (
     AUDIO_DIR,
@@ -91,7 +91,7 @@ def _claim_job(indic_online: bool, omnivoice_online: bool):
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
         row = con.execute(sql, tuple(params)).fetchone()
-        if not row:
+        if not row or not before_claim(con):
             return None
         updated = con.execute(
             "UPDATE jobs SET status='processing',started_at=?,error='' "
@@ -603,6 +603,7 @@ def process_one():
                 "delivery_retries=0,delivery_next_retry=0 WHERE job_id=?",
                 (utc_now(), final.name, delivery, job_id)
             )
+            lifecycle_completed(con)
         return True
     except TransientWorkerError as exc:
         _set_waiting(job_id, str(exc), increment_retry=False)
