@@ -9,9 +9,19 @@ API="https://api.salad.com/api/public"
 LAST_POLL=0
 LOG=logging.getLogger(__name__)
 
-def group_path():
-    if os.environ.get("OMNI_SALAD_DEDICATED")!="1": return ""
-    names=[os.environ.get("OMNI_SALAD_"+s,"") for s in ("ORGANIZATION","PROJECT","CONTAINER_GROUP")]
+def settings(con=None):
+    if con is None:
+        with db() as connection:
+            return settings(connection)
+    con.execute("CREATE TABLE IF NOT EXISTS omni_gpu_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)")
+    row=con.execute("SELECT value FROM omni_gpu_settings WHERE id=1").fetchone()
+    if row: return json.loads(row[0])
+    return {"organization":os.environ.get("OMNI_SALAD_ORGANIZATION",""),"project":os.environ.get("OMNI_SALAD_PROJECT",""),"group":os.environ.get("OMNI_SALAD_CONTAINER_GROUP",""),"image":os.environ.get("OMNI_SALAD_IMAGE",""),"endpoint":os.environ.get("OMNI_SALAD_ENDPOINT","").rstrip("/"),"dedicated":os.environ.get("OMNI_SALAD_DEDICATED")=="1","exclusive":os.environ.get("OMNI_SALAD_EXCLUSIVE")=="1","threshold":8,"timer":20}
+
+def group_path(cfg=None):
+    cfg=settings() if cfg is None else cfg
+    if not cfg["dedicated"]: return ""
+    names=[cfg[k] for k in ("organization","project","group")]
     if not all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",n) for n in names): return ""
     return "/organizations/{}/projects/{}/containers/{}".format(*names)
 
@@ -23,11 +33,12 @@ def record(con):
 def save(con,r):
     con.execute("INSERT OR REPLACE INTO omni_gpu_lifecycle VALUES(1,?)",(json.dumps(r),))
 
-def binding():
-    path=group_path()
-    image=os.environ.get("OMNI_SALAD_IMAGE","")
+def binding(cfg=None):
+    cfg=settings() if cfg is None else cfg
+    path=group_path(cfg)
+    image=cfg["image"]
     endpoint=str(effective_omnivoice_config().get("endpoint_url") or "").rstrip("/")
-    expected=os.environ.get("OMNI_SALAD_ENDPOINT","").rstrip("/")
+    expected=cfg["endpoint"]
     key=_read_secret(omnivoice_salad_key_file())
     if not path or not re.fullmatch(r".+@sha256:[a-f0-9]{64}",image) or not endpoint or expected!=endpoint or not key:
         raise ValueError("Dedicated group, pinned image, matching endpoint and key required")
@@ -51,16 +62,18 @@ def post(path,headers):
 def status():
     with db() as con:
         r=record(con)
+        cfg=settings(con)
     try:
-        binding()
+        binding(cfg)
         configured=True
     except ValueError: configured=False
-    return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":os.environ.get("OMNI_SALAD_EXCLUSIVE")=="1","reallocations":r.get("attempts",0)}
+    return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":cfg["exclusive"],"settings":cfg,"progress":r.get("progress"),"idle_remaining":max(0,60-int(time.time()-r["idle_since"])) if r.get("idle_since") else None,"reallocations":r.get("attempts",0)}
 
 def manual_start():
-    path,image,headers=binding()
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
+        cfg=settings(con)
+        path,image,headers=binding(cfg)
         r=record(con)
         state=verified_group(path,image,headers)
         if state!="stopped" or r.get("intent")=="start":
@@ -72,16 +85,17 @@ def manual_start():
     return status()
 
 def before_claim(con):
-    if not group_path(): return True
+    cfg=settings(con)
+    if not group_path(cfg): return True
     r=record(con)
-    if r.get("group")!=group_path() or r.get("state")!="ready" or r.get("intent") or r.get("uncertain") or time.time()-r.get("ready_at",0)>30: return False
+    if r.get("group")!=group_path(cfg) or r.get("state")!="ready" or r.get("intent") or r.get("uncertain") or time.time()-r.get("ready_at",0)>30: return False
     r["uncertain"]=True
     r.pop("idle_since",None)
     save(con,r)
     return True
 
 def completed(con):
-    if not group_path(): return
+    if not group_path(settings(con)): return
     r=record(con)
     r["uncertain"]=False
     save(con,r)
@@ -99,9 +113,10 @@ def tick():
     if not group_path() or time.monotonic()-LAST_POLL<5: return
     LAST_POLL=time.monotonic()
     try:
-        path,image,headers=binding()
         with db() as con:
             con.execute("BEGIN IMMEDIATE")
+            cfg=settings(con)
+            path,image,headers=binding(cfg)
             r=record(con)
             state=verified_group(path,image,headers)
             if r.get("group")!=path: r={"group":path}
@@ -122,9 +137,9 @@ def tick():
             i=items[0];iid=str(UUID(i["id"]));machine=str(UUID(i["machine_id"]))
             stage=i.get("state")
             if stage=="running" and i.get("ready") is True and omnivoice_worker_health(timeout_seconds=5)[0]:
-                r.update(state="ready",detail="",attempts=0,ready_at=now)
+                r.update(state="ready",detail="",attempts=0,ready_at=now,progress=100)
                 r.pop("cooldown_until",None)
-                if busy(con) or r.get("uncertain") or not r.get("exclusive") or os.environ.get("OMNI_SALAD_EXCLUSIVE")!="1":
+                if busy(con) or r.get("uncertain") or not r.get("exclusive") or not cfg["exclusive"]:
                     r.pop("idle_since",None);save(con,r);return
                 since=r.setdefault("idle_since",now)
                 if now-since<60: save(con,r);return
@@ -140,16 +155,17 @@ def tick():
                 save(con,r);return
             transition=i.get("update_time")
             stamp=datetime.fromisoformat(transition.replace("Z","+00:00"))
-            if stamp.tzinfo is None or not 20<=now-stamp.timestamp(): save(con,r);return
+            if stamp.tzinfo is None or not cfg["timer"]<=now-stamp.timestamp(): save(con,r);return
             p=percent(i.get("pulling_progress"))
+            r["progress"]=p
             action=iid+"/"+machine+"/"+str(i.get("version"))+"/"+transition
-            if p is None or p>=8 or r.get("reallocated")==action or now<r.get("cooldown_until",0): save(con,r);return
+            if p is None or p>=cfg["threshold"] or r.get("reallocated")==action or now<r.get("cooldown_until",0): save(con,r);return
             if r.get("attempts",0)>=3:
                 until=r.setdefault("cycle_after",now+300)
                 if now<until: r["detail"]="Reallocation cooldown";save(con,r);return
                 r["attempts"]=0;r.pop("cycle_after",None)
             fresh=get(path+"/instances/"+iid,headers)
-            if any(fresh.get(k)!=i.get(k) for k in ("id","machine_id","version","update_time","state")) or fresh.get("ready") is True or percent(fresh.get("pulling_progress")) is None or percent(fresh.get("pulling_progress"))>=8:
+            if any(fresh.get(k)!=i.get(k) for k in ("id","machine_id","version","update_time","state")) or fresh.get("ready") is True or percent(fresh.get("pulling_progress")) is None or percent(fresh.get("pulling_progress"))>=cfg["threshold"]:
                 save(con,r);return
             r.update(reallocated=action,attempts=r.get("attempts",0)+1,cooldown_until=now+30,detail="Reallocating slow image download")
             save(con,r);con.commit()
@@ -163,3 +179,30 @@ def tick():
             r["ready_at"]=0
             r["detail"]="Management state unavailable; actions blocked"
             save(con,r)
+
+def configure(values):
+    """Save only verified stopped dedicated groups; never changes Salad itself."""
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        previous=settings(con)
+        r=record(con)
+        if con.execute("SELECT 1 FROM jobs WHERE status='processing' LIMIT 1").fetchone() or r.get("uncertain") or r.get("intent"):
+            raise ValueError("Finish active work and reconcile pending GPU operations first")
+        endpoint=str(effective_omnivoice_config().get("endpoint_url") or "").rstrip("/")
+        cfg={**values,"endpoint":endpoint,"dedicated":True}
+        path,image,headers=binding(cfg)
+        # Do not switch away from an existing active worker.
+        if group_path(previous):
+            old_path,old_image,old_headers=binding(previous)
+            if old_path!=path and verified_group(old_path,old_image,old_headers)!="stopped":
+                raise ValueError("Previous worker must be stopped")
+        g=get(path,headers)
+        dns=str((g.get("networking") or {}).get("dns") or "").rstrip("/")
+        if dns and not dns.startswith("https://"): dns="https://"+dns
+        if dns!=endpoint or (g.get("networking") or {}).get("auth") is not True:
+            raise ValueError("Salad gateway must match saved endpoint and require authentication")
+        if verified_group(path,image,headers)!="stopped":
+            raise ValueError("Group must be stopped, one replica, auto-start disabled and image digest must match")
+        con.execute("INSERT OR REPLACE INTO omni_gpu_settings VALUES(1,?)",(json.dumps(cfg),))
+        save(con,{"group":path,"state":"stopped","detail":"Verified dedicated group","attempts":0})
+    return status()

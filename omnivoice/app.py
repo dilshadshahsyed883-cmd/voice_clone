@@ -424,3 +424,23 @@ def gpu_lifecycle_start():
         return manual_start()
     except (ValueError,requests.RequestException):
         raise HTTPException(409,"Start not confirmed. Check dedicated group configuration and Salad state; do not repeat an uncertain start.") from None
+
+class LifecycleSettings(BaseModel):
+    organization: str = Field(min_length=2,max_length=63)
+    project: str = Field(min_length=2,max_length=63)
+    group: str = Field(min_length=2,max_length=63)
+    image: str = Field(min_length=20,max_length=500)
+    exclusive: bool
+    threshold: int = Field(ge=1,le=100)
+    timer: int = Field(ge=5,le=600)
+
+@app.post("/tts/api/clone/gpu-lifecycle/config")
+def save_lifecycle_config(payload: LifecycleSettings):
+    import requests
+    from salad_lifecycle import configure
+    try:
+        return configure(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from None
+    except requests.RequestException:
+        raise HTTPException(503,"Salad management API unavailable") from None
