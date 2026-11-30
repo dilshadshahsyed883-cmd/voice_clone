@@ -1,0 +1,3 @@
+# Deployment
+
+Domain omni.scenebuilder.online, loopback port 18877. Dedicated service user omnivoice, /srv/omnivoice-web application and /var/lib/omnivoice-web data (verify on host). Render the web, dispatcher and groq service templates; never deploy the Drive service. Python venv and host ffmpeg/ffprobe required. Set private OMNI_WEB_USER/PASSWORD, origin, isolated data/secrets, and optionally pinned Salad auto-start settings. Groq API key is verified and encrypted from the UI; no key is committed. Audio remains local until operator deletes it. No automatic stop until runtime drain contract exists. Live GPU and Groq acceptance required. Do not change existing Nginx/TLS or other services.
