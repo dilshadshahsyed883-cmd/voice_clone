@@ -74,7 +74,7 @@ def manual_start():
 def before_claim(con):
     if not group_path(): return True
     r=record(con)
-    if r.get("state")!="ready" or r.get("intent") or r.get("uncertain"): return False
+    if r.get("group")!=group_path() or r.get("state")!="ready" or r.get("intent") or r.get("uncertain") or time.time()-r.get("ready_at",0)>30: return False
     r["uncertain"]=True
     r.pop("idle_since",None)
     save(con,r)
@@ -122,7 +122,7 @@ def tick():
             i=items[0];iid=str(UUID(i["id"]));machine=str(UUID(i["machine_id"]))
             stage=i.get("state")
             if stage=="running" and i.get("ready") is True and omnivoice_worker_health(timeout_seconds=5)[0]:
-                r.update(state="ready",detail="",attempts=0)
+                r.update(state="ready",detail="",attempts=0,ready_at=now)
                 r.pop("cooldown_until",None)
                 if busy(con) or r.get("uncertain") or not r.get("exclusive") or os.environ.get("OMNI_SALAD_EXCLUSIVE")!="1":
                     r.pop("idle_since",None);save(con,r);return
@@ -156,3 +156,10 @@ def tick():
             post(path+"/instances/"+iid+"/reallocate",headers)
     except (requests.RequestException,ValueError,TypeError,KeyError,AttributeError) as exc:
         LOG.warning("GPU lifecycle state unavailable: %s",type(exc).__name__)
+        with db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            r=record(con)
+            r.pop("idle_since",None)
+            r["ready_at"]=0
+            r["detail"]="Management state unavailable; actions blocked"
+            save(con,r)

@@ -104,6 +104,55 @@ class WebContract(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             manual_start()
                         self.assertEqual(post.call_count,1)
+                    from salad_lifecycle import record,save
+                    group.json.return_value["current_state"]["status"]="running"
+                    from datetime import datetime,timezone
+                    instance={"id":"12345678-1234-1234-1234-123456789012","machine_id":"12345678-1234-1234-1234-123456789013","version":1,"state":"running","ready":True}
+                    def get_state(path,headers):
+                        return {"instances":[instance]} if path.endswith("/instances") else instance
+                    with patch.dict(os.environ,env),patch("salad_lifecycle.effective_omnivoice_config",return_value={"endpoint_url":"https://example.salad.cloud"}),patch("salad_lifecycle._read_secret",return_value="test"),patch("salad_lifecycle.verified_group",return_value="running"),patch("salad_lifecycle.get",side_effect=get_state),patch("salad_lifecycle.omnivoice_worker_health",return_value=(True,"")),patch("salad_lifecycle.post") as mutation:
+                        with patch("salad_lifecycle.LAST_POLL",0):
+                            tick()
+                        self.assertEqual(mutation.call_count,0)
+                        with web.vc.db() as con:
+                            r=record(con)
+                            r["idle_since"]=1
+                            save(con,r)
+                        with patch("salad_lifecycle.LAST_POLL",0):
+                            tick()
+                        self.assertEqual(mutation.call_count,0) # queued job blocks stop
+                        with web.vc.db() as con:
+                            con.execute("UPDATE jobs SET status='completed' WHERE job_id='CLJ-TEST0000'")
+                            r=record(con)
+                            r["uncertain"]=True
+                            r["idle_since"]=1
+                            save(con,r)
+                        with patch("salad_lifecycle.LAST_POLL",0):
+                            tick()
+                        self.assertEqual(mutation.call_count,0)
+                        with web.vc.db() as con:
+                            r=record(con)
+                            r["uncertain"]=False
+                            r["idle_since"]=1
+                            save(con,r)
+                        with patch("salad_lifecycle.LAST_POLL",0):
+                            tick()
+                        self.assertTrue(mutation.call_args.args[0].endswith("/stop"))
+                        with patch("salad_lifecycle.LAST_POLL",0):
+                            tick()
+                        self.assertEqual(mutation.call_count,1)
+                        with web.vc.db() as con:
+                            r=record(con)
+                            r.pop("intent",None)
+                            r.pop("idle_since",None)
+                            save(con,r)
+                        instance.update(state="downloading",ready=False,pulling_progress=.03,update_time=datetime.fromtimestamp(1,timezone.utc).isoformat())
+                        with patch("salad_lifecycle.LAST_POLL",0):
+                            tick()
+                        self.assertTrue(mutation.call_args.args[0].endswith("/reallocate"))
+                        with patch("salad_lifecycle.LAST_POLL",0):
+                            tick()
+                        self.assertEqual(mutation.call_count,2)
                     key="gsk_"+"a"*40
                     with patch("groq_local.client") as session:
                         session.return_value.__enter__.return_value.get.return_value=Mock(status_code=200)
