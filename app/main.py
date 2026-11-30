@@ -23,7 +23,7 @@ from app.runtime import runtime
 
 class GenerateRequest(BaseModel):
     text: str = Field(min_length=1)
-    language: Literal["hi", "mr", "gu", "bn", "arb"]
+    language: Literal["en", "hi", "mr", "gu", "bn", "arb"] = "en"
     mode: Literal["clone", "auto", "design"] = "clone"
     voice_id: str | None = None
     ref_audio_b64: str | None = None
@@ -51,7 +51,7 @@ class VoiceProfileImportRequest(BaseModel):
 class VoiceDesignPreviewRequest(BaseModel):
     instruct: str = Field(min_length=1)
     sample_text: str = Field(min_length=1, max_length=500)
-    language: Literal["hi", "mr", "gu", "bn", "arb"] | None = None
+    language: Literal["en", "hi", "mr", "gu", "bn", "arb"] | None = None
     num_step: int = Field(default=32, ge=8, le=64)
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
 

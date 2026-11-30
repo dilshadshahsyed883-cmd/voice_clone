@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SUPPORTED_LANGUAGES = {
+    "en": "English",
     "hi": "Hindi",
     "mr": "Marathi",
     "gu": "Gujarati",

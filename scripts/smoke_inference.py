@@ -32,7 +32,7 @@ def main(argv=None):
     p.add_argument("--mode", choices=("auto", "clone"), default="auto")
     p.add_argument("--ref-wav", type=Path)
     p.add_argument("--ref-text")
-    p.add_argument("--language", choices=("hi", "mr", "gu", "bn", "arb"), default="hi")
+    p.add_argument("--language", choices=("en", "hi", "mr", "gu", "bn", "arb"), default="en")
     p.add_argument("--text", default="यह आवाज़ निर्माण प्रणाली का परीक्षण है।")
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--output", type=Path, default=Path("omnivoice-smoke-output.wav"))

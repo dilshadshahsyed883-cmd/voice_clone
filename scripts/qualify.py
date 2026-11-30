@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 
 SAMPLES = {
+    "en": "This is a clear English narration sample for voice generation.",
     "hi": "यह आवाज़ निर्माण प्रणाली का परीक्षण है।",
     "mr": "ही आवाज निर्मिती प्रणालीची चाचणी आहे.",
     "gu": "આ અવાજ બનાવવાની સિસ્ટમની કસોટી છે.",
@@ -92,8 +93,8 @@ def main() -> None:
 
     for index in range(args.stress_runs):
         payload = {
-            "text": SAMPLES["hi"],
-            "language": "hi",
+            "text": SAMPLES["en"],
+            "language": "en",
             "mode": args.mode,
             "num_step": 16,
             "speed": 1.0,

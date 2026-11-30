@@ -3,7 +3,7 @@
   "policy": "one-stable-web-control-and-one-stable-salad-container-per-repository",
   "repository": "dilshadshahsyed883-cmd/voice_clone",
   "project": "voice_clone",
-  "source_branch": "feature/omnivoice-voice-profiles-v1",
+  "source_branch": "build/omnivoice-english-v0.1.4",
   "branch_role": "model",
   "engine": "omnivoice-profiles",
   "web_control_slot": "vps1:voice_clone",
@@ -13,7 +13,7 @@
   "deployment_mode": "explicit_image_swap_only",
   "image": {
     "repository": "ghcr.io/dilshadshahsyed883-cmd/voice_clone",
-    "tag_prefix": "omnivoice-profiles-v0.1.3-",
+    "tag_prefix": "omnivoice-profiles-v0.1.4-",
     "sha_chars": 7,
     "workflow": ".github/workflows/build-ghcr.yml"
   }

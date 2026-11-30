@@ -22,3 +22,11 @@ def test_resources_endpoint_reports_saved_data(tmp_path, monkeypatch):
     client = TestClient(main.app)
     assert client.get("/v1/jobs/" + job_id + "/resources").json()["resources"]["gpu_util_avg_pct"] == 47.5
     assert client.get("/v1/jobs/" + "b" * 32 + "/resources").status_code == 404
+
+
+def test_english_generation_contract():
+    assert main.SUPPORTED_LANGUAGES["en"] == "English"
+    assert main.GenerateRequest(text="English narration", language="en").language == "en"
+    assert main.GenerateRequest(text="English narration").language == "en"
+    assert main.GenerateRequest(text="Hindi narration", language="hi").language == "hi"
+    assert main.VoiceDesignPreviewRequest(instruct="narrator", sample_text="English", language="en").language == "en"

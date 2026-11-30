@@ -36,3 +36,6 @@ output; passing CPU-only CI cannot establish GPU readiness.
 Set `OMNIVOICE_JOBS_DIR`, `OMNIVOICE_VOICES_DIR` and
 `OMNIVOICE_DESIGN_PREVIEWS_DIR` to existing persistent storage paths
 when configured in Salad. Defaults remain unchanged to protect prior data.
+
+## English-first runtime v0.1.4
+English (`en`) is supported and defaults for generation; existing five language choices remain supported. CPU tests validate request contract only; real GPU English clone qualification is required before image swap.
