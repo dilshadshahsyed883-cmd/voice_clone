@@ -1,4 +1,4 @@
-"""Persistent worker configuration and guarded Chatterbox qualification start."""
+"""Persistent configuration and guarded dual-worker lifecycle."""
 import json
 import re
 import time
@@ -82,12 +82,49 @@ def public(con):
     row = con.execute("SELECT value FROM voice_worker_staged WHERE worker='chatterbox'").fetchone()
     config = {**DEFAULT, **(json.loads(row[0]) if row else {})}
     keys = secrets()
-    return {"ok": True, "selected_config": worker, "active_engine": "omnivoice",
+    return {"ok": True, "selected_config": worker, "active_engine": worker,
             "workers": ["omnivoice", "chatterbox"],
             "chatterbox": {**config, "saved": bool(row),
                            "salad_api_key_configured": bool(keys.get("salad_api_key")),
                            "api_token_configured": bool(keys.get("api_token")),
-                           "production_ready": False}}
+                           "production_ready": bool(config["endpoint_url"] and config["organization"] and config["project"] and config["group"] and keys.get("salad_api_key") and keys.get("api_token"))}}
+
+
+def active_engine():
+    with vc.db() as con:
+        return public(con)["selected_config"]
+
+
+def cb_ready(cb, keys):
+    try:
+        response = requests.get(cb["endpoint_url"] + "/readyz", headers={"Salad-Api-Key":keys["salad_api_key"],"Authorization":"Bearer "+keys["api_token"]}, timeout=(3,5), allow_redirects=False)
+        payload = response.json()
+        return response.status_code == 200 and payload.get("ready") is True and payload.get("engine") == "chatterbox" and payload.get("variant") == "turbo"
+    except (requests.RequestException, ValueError, KeyError, AttributeError):
+        return False
+
+
+def cb_dispatch_binding():
+    with vc.db() as con:
+        try:
+            path, headers, state, cb, keys = cb_binding(con)
+            journal=cb_journal(con)
+            if not journal or journal.get("path")!=path or journal.get("stop_intent") or state!="running":
+                return None
+            if not cb_ready(cb,keys):
+                return None
+            return cb["endpoint_url"], {"Salad-Api-Key":keys["salad_api_key"],"Authorization":"Bearer "+keys["api_token"]}
+        except (ValueError, requests.RequestException):
+            return None
+
+
+def cb_before_claim(con):
+    journal=cb_journal(con)
+    if not journal or journal.get("stop_intent"):
+        return False
+    journal.pop("idle_since",None)
+    cb_save_journal(con,journal)
+    return True
 
 
 def require_peer_stopped(con, engine):
@@ -146,7 +183,10 @@ def get_workers():
 @router.post("/workers/selection")
 def select_worker(payload: WorkerSelection):
     with vc.db() as con:
+        con.execute("BEGIN IMMEDIATE")
         migrate(con)
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone() and con.execute("SELECT 1 FROM jobs WHERE engine<>? AND status IN ('waiting_worker','processing') LIMIT 1",(payload.worker,)).fetchone():
+            raise HTTPException(409,"Finish or cancel current worker jobs before switching")
         con.execute("UPDATE voice_worker_view SET worker=? WHERE id=1", (payload.worker,))
         return public(con)
 
@@ -243,9 +283,11 @@ def cb_status():
                 cb_save_journal(con, {})
                 journal = {}
             selected = public(con)["selected_config"]
-            return {"ok": True, "state": state, "start_allowed": selected == "chatterbox" and state == "stopped" and not journal,
+            ready = bool(journal and state=="running" and cb_ready(cb,keys))
+            return {"ok": True, "state": "ready" if ready else state, "start_allowed": selected == "chatterbox" and state == "stopped" and not journal,
                     "stop_allowed": bool(journal and state in {"running", "deploying"} and not journal.get("stop_intent")),
-                    "detail": "Qualification only; production generation remains disabled."}
+                    "idle_remaining": max(0,60-int(time.time()-journal["idle_since"])) if journal.get("idle_since") else None,
+                    "detail": "" if journal or state=="stopped" else "Externally started worker; stop in Salad and start here for managed generation."}
         except (ValueError, requests.RequestException) as exc:
             return {"ok": True, "state": "Unverified", "start_allowed": False, "stop_allowed": False,
                     "detail": str(exc) if isinstance(exc, ValueError) else "Salad management unavailable"}
@@ -281,6 +323,8 @@ def cb_stop():
         path, headers, state, cb, keys = cb_binding(con)
         if not journal or journal.get("path") != path or state not in {"running", "deploying"} or journal.get("stop_intent"):
             raise ValueError("No confirmed active managed Chatterbox session to stop")
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone() and con.execute("SELECT 1 FROM jobs WHERE engine='chatterbox' AND status IN ('waiting_worker','processing') LIMIT 1").fetchone():
+            raise ValueError("Finish or cancel queued Chatterbox jobs before stopping")
         journal.update(observed_active=True, stop_intent=True)
         cb_save_journal(con, journal)
     post(path + "/stop", headers)
@@ -296,15 +340,22 @@ def chatterbox_stop():
 
 
 def qualification_tick():
-    """Bound candidate rental even without an open browser; never start automatically."""
+    """Managed Chatterbox worker: stop after 60 seconds of verified idle."""
     try:
+        status=cb_status()
         with vc.db() as con:
-            journal = cb_journal(con)
-        if not journal:
-            return
-        status = cb_status()
-        if status.get("stop_allowed") and time.time() - journal.get("started_at", time.time()) >= 600:
+            con.execute("BEGIN IMMEDIATE")
+            journal=cb_journal(con)
+            if not journal or journal.get("stop_intent"):
+                return
+            if status.get("state")!="ready" or con.execute("SELECT 1 FROM jobs WHERE engine='chatterbox' AND status IN ('waiting_worker','processing') LIMIT 1").fetchone():
+                if journal.pop("idle_since",None) is not None:
+                    cb_save_journal(con,journal)
+                return
+            since=journal.setdefault("idle_since",time.time())
+            cb_save_journal(con,journal)
+            due=time.time()-since>=60
+        if due:
             cb_stop()
     except (ValueError, requests.RequestException):
-        # Pending operations remain journaled and block the peer start.
         return

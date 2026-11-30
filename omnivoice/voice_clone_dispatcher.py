@@ -66,7 +66,7 @@ def _token_headers() -> dict[str, str]:
     return headers
 
 
-def _claim_job(indic_online: bool, omnivoice_online: bool):
+def _claim_job(indic_online: bool, omnivoice_online: bool, chatterbox_online: bool=False):
     clauses: list[str] = []
     params: list[str] = []
     if indic_online:
@@ -79,6 +79,8 @@ def _claim_job(indic_online: bool, omnivoice_online: bool):
         params.extend(sorted(INDIC_LANGS))
     if omnivoice_online:
         clauses.append("lower(coalesce(j.engine,''))='omnivoice'")
+    if chatterbox_online:
+        clauses.append("lower(coalesce(j.engine,''))='chatterbox'")
     if not clauses:
         return None
     sql = (
@@ -91,7 +93,12 @@ def _claim_job(indic_online: bool, omnivoice_online: bool):
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
         row = con.execute(sql, tuple(params)).fetchone()
-        if not row or not before_claim(con):
+        if not row:
+            return None
+        if row["engine"]=="chatterbox":
+            from worker_registry import cb_before_claim
+            if not cb_before_claim(con): return None
+        elif not before_claim(con):
             return None
         updated = con.execute(
             "UPDATE jobs SET status='processing',started_at=?,error='' "
@@ -537,6 +544,56 @@ def _omnivoice_audio(worker: str, job: dict, sample: Path) -> tuple[bytes, str]:
 
     return _merge_omnivoice_wavs(audio_parts), "wav"
 
+def _chatterbox_chunks(text, limit=350):
+    remaining=str(text or "").strip()
+    chunks=[]
+    while len(remaining)>limit:
+        window=remaining[:limit]
+        cut=max((i+1 for i,ch in enumerate(window) if ch in ".!?"),default=0)
+        if not cut:
+            cut=max((i for i,ch in enumerate(window) if ch.isspace()),default=0)
+        if not cut:
+            raise PermanentWorkerError("A word exceeds Chatterbox chunk limit")
+        chunks.append(remaining[:cut].strip())
+        remaining=remaining[cut:].lstrip()
+    if remaining: chunks.append(remaining)
+    return chunks
+
+
+def _chatterbox_audio(binding, job, sample):
+    endpoint, headers=binding
+    encoded=base64.b64encode(sample.read_bytes()).decode("ascii")
+    parts=[]
+    total=0
+    for chunk in _chatterbox_chunks(job["text"]):
+        payload={"text":chunk,"language":"en","mode":"clone","ref_audio_b64":encoded,"speed":float(job.get("speed") or 1)}
+        # Submission is not idempotent; ambiguous network outcomes must not replay.
+        response=requests.post(endpoint+"/v1/jobs",json=payload,headers=headers,timeout=(5,30),allow_redirects=False)
+        if response.status_code not in (200,202):
+            raise PermanentWorkerError(f"Chatterbox submit HTTP {response.status_code}")
+        remote=str(response.json().get("job_id") or "")
+        if len(remote)!=32 or any(c not in "0123456789abcdef" for c in remote):
+            raise PermanentWorkerError("Invalid Chatterbox job ID")
+        deadline=time.monotonic()+600
+        while time.monotonic()<deadline:
+            result=requests.get(endpoint+"/v1/jobs/"+remote,headers=headers,timeout=(5,30),allow_redirects=False)
+            if result.status_code!=200:
+                raise PermanentWorkerError(f"Chatterbox status HTTP {result.status_code}")
+            state=result.json().get("state")
+            if state=="completed":
+                audio=requests.get(endpoint+"/v1/jobs/"+remote+"/audio",headers=headers,timeout=(5,90),allow_redirects=False)
+                if audio.status_code!=200: raise PermanentWorkerError(f"Chatterbox audio HTTP {audio.status_code}")
+                blob=audio.content
+                total+=len(blob)
+                if total>200*1024*1024: raise PermanentWorkerError("Chatterbox audio exceeds output limit")
+                parts.append(blob)
+                break
+            if state not in ("queued","running"): raise PermanentWorkerError("Chatterbox generation failed")
+            time.sleep(2)
+        else: raise PermanentWorkerError("Chatterbox chunk timed out; inspect worker before retry")
+    return _merge_omnivoice_wavs(parts),"wav"
+
+
 def process_one():
     indic_worker = ""
     indic_online = False  # Standalone OmniVoice never dispatches legacy engines.
@@ -547,7 +604,9 @@ def process_one():
     if omni_worker:
         omni_online, _ = omnivoice_worker_health(timeout_seconds=8.0)
 
-    job = _claim_job(indic_online=indic_online, omnivoice_online=omni_online)
+    from worker_registry import cb_dispatch_binding
+    cb=cb_dispatch_binding()
+    job = _claim_job(indic_online=indic_online, omnivoice_online=omni_online, chatterbox_online=bool(cb))
     if not job:
         return False
 
@@ -561,6 +620,8 @@ def process_one():
         engine = _dispatch_engine(job)
         if engine == "omnivoice":
             audio, ext = _omnivoice_audio(omni_worker, job, sample)
+        elif engine == "chatterbox":
+            audio, ext = _chatterbox_audio(cb, job, sample)
         elif engine == "indicf5":
             payload = {
                 "job_id": job_id,
@@ -603,7 +664,7 @@ def process_one():
                 "delivery_retries=0,delivery_next_retry=0 WHERE job_id=?",
                 (utc_now(), final.name, delivery, job_id)
             )
-            lifecycle_completed(con)
+            if engine=="omnivoice": lifecycle_completed(con)
         return True
     except TransientWorkerError as exc:
         _set_waiting(job_id, str(exc), increment_retry=False)
@@ -625,7 +686,7 @@ def main():
     # Remote request may have been accepted before the process died. Do not
     # silently regenerate an ambiguous job; preserve text and require review.
     with db() as con:
-        con.execute("UPDATE jobs SET status='failed', finished_at=?, error='Interrupted generation; inspect remote worker before retrying', delivery_status='not_applicable' WHERE engine='omnivoice' AND status='processing'", (utc_now(),))
+        con.execute("UPDATE jobs SET status='failed', finished_at=?, error='Interrupted generation; inspect remote worker before retrying', delivery_status='not_applicable' WHERE engine IN ('omnivoice','chatterbox') AND status='processing'", (utc_now(),))
     while True:
         try:
             lifecycle_tick()

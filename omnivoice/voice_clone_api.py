@@ -368,11 +368,7 @@ def init_storage() -> None:
                 "ELSE 'waiting_generation' END"
             )
         con.execute("INSERT OR IGNORE INTO categories(name,created_at) VALUES('General',?)", (utc_now(),))
-        # Restart recovery: a process interrupted mid-dispatch can safely be retried.
-        con.execute(
-            "UPDATE jobs SET status='waiting_worker',started_at=NULL,error='Recovered after dispatcher restart' "
-            "WHERE status='processing'"
-        )
+        # Only the locked dispatcher performs interrupted-job recovery, not web requests.
         con.execute("CREATE INDEX IF NOT EXISTS idx_clone_jobs_delivery_retry ON jobs(delivery_status,delivery_next_retry,created_at)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_clone_jobs_batch ON jobs(batch_id,created_at)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_clone_jobs_queue_control ON jobs(status,queue_paused,queue_order_at,created_at)")
@@ -785,12 +781,17 @@ def _load_profile_for_job(con: sqlite3.Connection, profile_id: str, engine: str)
     if not profile:
         raise HTTPException(404, "Clone profile not found")
     profile_engine = str(profile["engine_pref"] or "auto").strip().lower()
-    if profile_engine == "chatterbox" and engine != "chatterbox":
+    if profile_engine == "chatterbox" and engine != "chatterbox" and not (engine=="omnivoice" and str(profile["reference_text"] or "").strip()):
         raise HTTPException(400, "This profile is configured for Chatterbox only")
     if profile_engine == "indicf5" and engine != "indicf5":
         raise HTTPException(400, "This profile is configured for IndicF5 only")
-    if profile_engine == "omnivoice" and engine != "omnivoice":
+    if profile_engine == "omnivoice" and engine not in {"omnivoice","chatterbox"}:
         raise HTTPException(400, "This profile is configured for OmniVoice only")
+    if engine=="chatterbox":
+        if not 5 < float(profile["duration_seconds"]) <= 30:
+            raise HTTPException(400,"Chatterbox reference audio must be over 5 and up to 30 seconds")
+        if not profile["consent_confirmed"]:
+            raise HTTPException(400,"Reference voice permission is required")
     if engine in {"indicf5", "omnivoice"} and not str(profile["reference_text"] or "").strip():
         raise HTTPException(400, "This profile needs a reference transcript before it can use this engine")
     return profile

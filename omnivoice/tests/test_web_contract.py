@@ -67,6 +67,13 @@ class WebContract(unittest.TestCase):
                         self.assertEqual(queue.call_args.args[0].language, "en")
                         payload["language"] = "xx"
                         self.assertEqual(client.post("/tts/api/clone/generate", headers=headers, json=payload).status_code, 400)
+                        self.assertEqual(client.post("/tts/api/clone/workers/selection",headers=headers,json={"worker":"chatterbox"}).status_code,200)
+                        payload["language"]="en"
+                        self.assertEqual(client.post("/tts/api/clone/generate",headers=headers,json=payload).status_code,200)
+                        self.assertEqual(queue.call_args.args[0].engine,"chatterbox")
+                        payload["language"]="hi"
+                        self.assertEqual(client.post("/tts/api/clone/generate",headers=headers,json=payload).status_code,400)
+                        self.assertEqual(client.post("/tts/api/clone/workers/selection",headers=headers,json={"worker":"omnivoice"}).status_code,200)
                     with web.vc.db() as con:
                         con.execute("INSERT INTO profiles(profile_id,name,source_filename,sample_file,sample_sha256,duration_seconds,created_at,owner_username,engine_pref) VALUES('CLV-TEST0000','Test','test.wav','test.wav','sha',3,'now','testowner','omnivoice')")
                         con.execute("INSERT INTO jobs(job_id,profile_id,text,text_file,created_at,owner_username,engine,status) VALUES('CLJ-TEST0000','CLV-TEST0000','text','sample.txt','now','testowner','omnivoice','waiting_worker')")

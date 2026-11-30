@@ -19,9 +19,9 @@ class WorkerRegistryTests(unittest.TestCase):
                 wr.select_worker(wr.WorkerSelection(worker="chatterbox"))
                 data = {"endpoint_url":"https://cb.salad.cloud", "organization":"org", "project":"proj", "group":"cb", "salad_api_key":"key-test", "api_token":"token-test"}
                 result = wr.save_chatterbox(wr.ChatterboxConfig(**data))
-                self.assertEqual(result["active_engine"], "omnivoice")
+                self.assertEqual(result["active_engine"], "chatterbox")
                 self.assertEqual(wr.get_workers()["selected_config"], "chatterbox")
-                self.assertFalse(result["chatterbox"]["production_ready"])
+                self.assertTrue(result["chatterbox"]["production_ready"])
                 self.assertNotIn("token-test", json.dumps(result))
                 self.assertEqual(os.stat(wr.secret_path()).st_mode & 0o777, 0o600)
                 wr.save_chatterbox(wr.ChatterboxConfig(**{**data, "salad_api_key":"", "api_token":""}))
@@ -110,3 +110,12 @@ class OperatorManagedImageTests(unittest.TestCase):
             group["networking"]["dns"]="wrong.salad.cloud"
             with self.assertRaisesRegex(ValueError,"endpoint"):
                 wr.cb_binding(None)
+
+
+class ChatterboxAdapterTests(unittest.TestCase):
+    def test_chunks_limit_and_preserve_text(self):
+        from voice_clone_dispatcher import _chatterbox_chunks
+        text=" ".join(["A short sentence for narration."]*100)
+        chunks=_chatterbox_chunks(text)
+        self.assertTrue(all(0<len(c)<=350 for c in chunks))
+        self.assertEqual(" ".join(chunks),text)

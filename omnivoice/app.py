@@ -155,13 +155,20 @@ for route in vc.router.routes:
 
 @app.post("/tts/api/clone/profiles")
 def profile(payload: vc.CloneProfileCreate):
-    return vc.create_profile(payload.model_copy(update={"engine_pref":"omnivoice", "reference_language":"en" if payload.reference_language=="auto" else payload.reference_language}))
+    engine = worker_registry.active_engine()
+    lang = "en" if payload.reference_language=="auto" else payload.reference_language
+    if engine=="chatterbox" and vc._language_base(lang)!="en":
+        raise HTTPException(400,"Chatterbox Turbo supports English only")
+    return vc.create_profile(payload.model_copy(update={"engine_pref":("auto" if payload.reference_text.strip() else engine), "reference_language":lang}))
 
 def omni_payload(payload):
     language="en" if vc._language_base(payload.language)=="auto" else vc._language_base(payload.language)
+    engine = worker_registry.active_engine()
+    if engine=="chatterbox" and language!="en":
+        raise HTTPException(400,"Chatterbox Turbo supports English only")
     if language not in vc.OMNIVOICE_LANGUAGES:
         raise HTTPException(400, "Select a supported OmniVoice language")
-    return payload.model_copy(update={"engine":"omnivoice", "preset":"narration", "drive_folder":"", "language":language})
+    return payload.model_copy(update={"engine":engine, "preset":"narration", "drive_folder":"", "language":language, "settings":{} if engine=="chatterbox" else payload.settings})
 
 @app.post("/tts/api/clone/generate")
 def generate(payload: vc.CloneGenerateRequest):
@@ -179,7 +186,7 @@ def queue_action(job_id: str, action: str):
     from voice_tenant import owner
     with vc.db() as con:
         con.execute("BEGIN IMMEDIATE")
-        job = con.execute("SELECT * FROM jobs WHERE job_id=? AND owner_username=? AND engine='omnivoice'", (job_id, owner())).fetchone()
+        job = con.execute("SELECT * FROM jobs WHERE job_id=? AND owner_username=? AND engine IN ('omnivoice','chatterbox')", (job_id, owner())).fetchone()
         if not job:
             raise HTTPException(404, "Job not found")
         status, delivery = job["status"], job["delivery_status"]
