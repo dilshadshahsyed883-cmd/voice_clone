@@ -19,7 +19,7 @@ class BrowserActionTests(unittest.TestCase):
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
-const calls = [], elements = new Map();
+const calls = [], downloads = [], elements = new Map();
 let focused = "", job = {id:"job-1",title:"Original title",voice_id:"voice-1",status:"completed"};
 class Node {
   constructor(id) {
@@ -48,7 +48,7 @@ class Node {
   get innerHTML(){return this.html;}
 }
 function el(id){if(!elements.has(id))elements.set(id,new Node(id));return elements.get(id);}
-const document={getElementById:el,querySelectorAll:()=>[],addEventListener(){},documentElement:{dataset:{}}};
+const document={getElementById:el,querySelectorAll:()=>[],addEventListener(){},documentElement:{dataset:{}},body:{append(){}},createElement:()=>({click(){downloads.push(this.href);},remove(){}})};
 const context={document,Audio:Node,Option:Node,localStorage:{getItem:()=>null},
   crypto:{randomUUID:()=>"request-1"},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},
   fetch:async(url,options={})=>{
@@ -87,6 +87,26 @@ const action=(id,action)=>({target:{closest:()=>({dataset:{id,action}})}});
   assert.match(history, /class="job-info"><div class="job-title" title="Original title">Original title<\/div><div class="job-meta"><span class="muted job-voice" title="Voice one">Voice one<\/span><span class="status completed">Completed<\/span>/);
   for(const actionName of ["play","seek","share","download","restore","rename","delete"])
     assert(history.includes('data-action="'+actionName+'"'),"Missing history action: "+actionName);
+  const download=()=>el("history-list").onclick(action("job-1","download"));
+  await download();
+  assert.deepEqual(downloads.splice(0),["/api/jobs/job-1/download"]);
+  for(const status of ["pending","running","completed","failed","disabled"]){
+    job={...job,transcription_status:status};
+    el("history-tab").onclick();await tick();
+    const markup=el("history-list").innerHTML;
+    assert.equal((markup.match(/data-action="download"/g)||[]).length,1);
+    assert(!markup.includes('data-action="transcript"'));
+    if(["pending","running"].includes(status)){
+      assert(markup.includes('aria-busy="true"'));
+      assert(markup.includes('class="download-spinner"'));
+      await download();assert.deepEqual(downloads.splice(0),[]);
+    }else{
+      assert(!markup.includes('class="download-spinner"'));
+      assert(markup.includes(status==="completed"?">↓ Downloads</button>":">↓ Download</button>"));
+      await download();
+      assert.deepEqual(downloads.splice(0),status==="completed"?["/api/jobs/job-1/download","/api/jobs/job-1/transcript"]:["/api/jobs/job-1/download"]);
+    }
+  }
   const rename=()=>el("history-list").onclick(action("job-1","rename"));
   await rename();
   assert.equal(el("new-title").value,"");assert.equal(focused,"new-title");
