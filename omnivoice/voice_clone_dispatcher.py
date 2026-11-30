@@ -629,6 +629,8 @@ def main():
     while True:
         try:
             lifecycle_tick()
+            from worker_registry import qualification_tick
+            qualification_tick()
             worked = process_one()
             time.sleep(0.5 if worked else POLL_SECONDS)
         except KeyboardInterrupt:

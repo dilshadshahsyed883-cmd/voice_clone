@@ -1,6 +1,8 @@
-"""Durable worker configuration staging; never starts or routes a GPU."""
+"""Persistent worker configuration and guarded Chatterbox qualification start."""
 import json
 import re
+import time
+import requests
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
@@ -10,6 +12,8 @@ import voice_clone_api as vc
 
 router = APIRouter(prefix="/tts/api/clone")
 Engine = Literal["omnivoice", "chatterbox"]
+CB_IMAGE = "ghcr.io/dilshadshahsyed883-cmd/voice_clone@sha256:14f33ffa7aa14f34e41e467b1e90eaab3b4bda87fd41cfef129b86a97baeb674"
+
 DEFAULT = {"endpoint_url": "", "organization": "", "project": "", "group": "",
            "threshold": 8, "timer": 20, "exclusive": True}
 
@@ -49,6 +53,16 @@ def migrate(con):
     con.execute("INSERT OR IGNORE INTO voice_worker_view VALUES(1,'omnivoice')")
     con.execute("""CREATE TABLE IF NOT EXISTS voice_worker_staged (
         worker TEXT PRIMARY KEY CHECK(worker='chatterbox'), value TEXT NOT NULL)""")
+
+
+def cb_journal(con):
+    con.execute("CREATE TABLE IF NOT EXISTS chatterbox_qualification (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)")
+    row = con.execute("SELECT value FROM chatterbox_qualification WHERE id=1").fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def cb_save_journal(con, value):
+    con.execute("INSERT OR REPLACE INTO chatterbox_qualification VALUES(1,?)", (json.dumps(value),))
 
 
 def secret_path():
@@ -98,6 +112,8 @@ def require_peer_stopped(con, engine):
         return
     if engine != "omnivoice":
         raise ValueError("Unknown worker")
+    if cb_journal(con):
+        raise ValueError("Chatterbox qualification session must be stopped and reconciled first")
     cb = view["chatterbox"]
     if not cb["saved"] or not any(cb.get(k) for k in ("endpoint_url", "organization", "project", "group")):
         return
@@ -156,6 +172,8 @@ def patch_chatterbox(payload: ChatterboxPatch):
     with vc.db() as con:
         con.execute("BEGIN IMMEDIATE")
         migrate(con)
+        if cb_journal(con):
+            raise HTTPException(409, "Stop Chatterbox qualification before changing settings")
         row = con.execute("SELECT value FROM voice_worker_staged WHERE worker='chatterbox'").fetchone()
         config = {**DEFAULT, **(json.loads(row[0]) if row else {}), **changes}
         endpoint = config["endpoint_url"]
@@ -178,3 +196,109 @@ def patch_chatterbox(payload: ChatterboxPatch):
         con.execute("INSERT OR REPLACE INTO voice_worker_staged VALUES('chatterbox',?)",
                     (json.dumps(config),))
         return public(con)
+
+
+def cb_binding(con):
+    from salad_lifecycle import get
+    cb = public(con)["chatterbox"]
+    keys = secrets()
+    names = [cb.get(k, "") for k in ("organization", "project", "group")]
+    if not all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", n) for n in names) or not cb["endpoint_url"] or not keys.get("salad_api_key") or not keys.get("api_token") or not cb["exclusive"]:
+        raise ValueError("Complete exclusive Chatterbox connection and lifecycle settings")
+    path = "/organizations/{}/projects/{}/containers/{}".format(*names)
+    headers = {"Salad-Api-Key": keys["salad_api_key"], "Accept": "application/json", "Cache-Control": "no-cache"}
+    group = get(path, headers)
+    network = group.get("networking") or {}
+    dns = str(network.get("dns") or "").rstrip("/")
+    if dns and not dns.startswith("https://"):
+        dns = "https://" + dns
+    image = str((group.get("container") or {}).get("image") or "")
+    canonical = re.sub(r"(?<=voice_clone):[A-Za-z0-9_.-]+(?=@sha256:)", "", image)
+    if (canonical != CB_IMAGE or type(group.get("replicas")) is not int or group["replicas"] != 1
+            or group.get("autostart_policy") is not False or group.get("pending_change")
+            or network.get("auth") is not True or dns != cb["endpoint_url"]):
+        raise ValueError("Use the published digest-pinned Chatterbox image, authenticated matching gateway, one replica and autostart off")
+    state = (group.get("current_state") or {}).get("status")
+    return path, headers, state, cb, keys
+
+
+def cb_status():
+    with vc.db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        journal = cb_journal(con)
+        try:
+            path, headers, state, cb, keys = cb_binding(con)
+            if journal and journal.get("path") != path:
+                raise ValueError("Qualification group mismatch")
+            if journal and state in {"running", "deploying"} and not journal.get("observed_active"):
+                journal["observed_active"] = True
+                cb_save_journal(con, journal)
+            if journal and state == "stopped" and journal.get("observed_active"):
+                cb_save_journal(con, {})
+                journal = {}
+            selected = public(con)["selected_config"]
+            return {"ok": True, "state": state, "start_allowed": selected == "chatterbox" and state == "stopped" and not journal,
+                    "stop_allowed": bool(journal and state in {"running", "deploying"} and not journal.get("stop_intent")),
+                    "detail": "Qualification only; production generation remains disabled."}
+        except (ValueError, requests.RequestException) as exc:
+            return {"ok": True, "state": "Unverified", "start_allowed": False, "stop_allowed": False,
+                    "detail": str(exc) if isinstance(exc, ValueError) else "Salad management unavailable"}
+
+
+@router.get("/workers/chatterbox/status")
+def chatterbox_status():
+    return cb_status()
+
+
+@router.post("/workers/chatterbox/start")
+def chatterbox_start():
+    from salad_lifecycle import post
+    try:
+        with vc.db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            require_peer_stopped(con, "chatterbox")
+            path, headers, state, cb, keys = cb_binding(con)
+            if state != "stopped" or cb_journal(con):
+                raise ValueError("Start requires confirmed stopped group and no pending session")
+            cb_save_journal(con, {"path": path, "started_at": time.time(), "observed_active": False})
+        post(path + "/start", headers)
+    except (ValueError, requests.RequestException):
+        raise HTTPException(409, "Start blocked or unconfirmed. Check both worker states and the pinned image; do not repeat an uncertain start.") from None
+    return cb_status()
+
+
+def cb_stop():
+    from salad_lifecycle import post
+    with vc.db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        journal = cb_journal(con)
+        path, headers, state, cb, keys = cb_binding(con)
+        if not journal or journal.get("path") != path or state not in {"running", "deploying"} or journal.get("stop_intent"):
+            raise ValueError("No confirmed active managed Chatterbox session to stop")
+        journal.update(observed_active=True, stop_intent=True)
+        cb_save_journal(con, journal)
+    post(path + "/stop", headers)
+
+
+@router.post("/workers/chatterbox/stop")
+def chatterbox_stop():
+    try:
+        cb_stop()
+    except (ValueError, requests.RequestException):
+        raise HTTPException(409, "Stop blocked or unconfirmed; inspect Salad before retrying.") from None
+    return cb_status()
+
+
+def qualification_tick():
+    """Bound candidate rental even without an open browser; never start automatically."""
+    try:
+        with vc.db() as con:
+            journal = cb_journal(con)
+        if not journal:
+            return
+        status = cb_status()
+        if status.get("stop_allowed") and time.time() - journal.get("started_at", time.time()) >= 600:
+            cb_stop()
+    except (ValueError, requests.RequestException):
+        # Pending operations remain journaled and block the peer start.
+        return

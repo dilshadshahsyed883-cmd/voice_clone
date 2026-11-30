@@ -66,3 +66,33 @@ class SingleWorkerGuardTests(unittest.TestCase):
                         group["autostart_policy"] = True
                         with self.assertRaises(ValueError):
                             wr.require_peer_stopped(con, "omnivoice")
+
+
+class QualificationStartTests(unittest.TestCase):
+    def test_journal_blocks_duplicate_and_peer_start(self):
+        import worker_registry as wr
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(wr.vc,"ROOT",root), patch.object(wr.vc,"DB_PATH",root/"qual.db"):
+                with wr.vc.db() as con:
+                    wr.migrate(con)
+                    con.execute("UPDATE voice_worker_view SET worker='chatterbox' WHERE id=1")
+                binding=("/group",{},"stopped",{}, {})
+                with patch.object(wr,"require_peer_stopped"), patch.object(wr,"cb_binding",return_value=binding), patch("salad_lifecycle.post") as post:
+                    wr.chatterbox_start()
+                    post.assert_called_once()
+                    with self.assertRaises(HTTPException):
+                        wr.chatterbox_start()
+                    post.assert_called_once()
+                with wr.vc.db() as con:
+                    con.execute("UPDATE voice_worker_view SET worker='omnivoice' WHERE id=1")
+                    with self.assertRaises(ValueError):
+                        wr.require_peer_stopped(con,"omnivoice")
+                with patch.object(wr,"cb_binding",return_value=("/group",{},"running",{},{})), patch("salad_lifecycle.post") as post:
+                    wr.cb_status()
+                    wr.chatterbox_stop()
+                    post.assert_called_once()
+                with patch.object(wr,"cb_binding",return_value=binding):
+                    wr.cb_status()
+                with wr.vc.db() as con:
+                    self.assertEqual(wr.cb_journal(con),{})
