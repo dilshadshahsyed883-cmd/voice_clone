@@ -17,6 +17,7 @@ from .engine import render_job, generate_preview, verify_mp3, RenderStopped, wor
 from .store import Store, Missing, Conflict, Capacity
 from .sessions import Sessions, COOKIE_NAME, SESSION_AGE
 from . import subscriptions as billing
+from .groq_byok import Groq
 
 LOG=logging.getLogger("edge_tts")
 WEB=Path(__file__).parent/"web"
@@ -35,6 +36,8 @@ class VoiceControls(Strict):
     rate:int=Field(default=0,ge=-50,le=50,strict=True)
     pitch:int=Field(default=0,ge=-100,le=100,strict=True)
     volume:int=Field(default=0,ge=-50,le=50,strict=True)
+class GroqKey(Strict):
+    key:str=Field(min_length=24,max_length=204)
 class JobIn(VoiceControls):
     script:str=Field(min_length=1,max_length=20000)
     voice_id:str=Field(min_length=1,max_length=100)
@@ -124,6 +127,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     store=None
     sessions=None
     accounts=None
+    groq=None
     active_id=None; render_task=None; cancel_requested=False
 
     def safe_dirs():
@@ -135,7 +139,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     def clean(id, audio=True):
         safe_id(id)
         if audio:
-            for p in (out/(id+".mp3"),out/(id+".partial.mp3")): p.unlink(missing_ok=True)
+            for p in (out/(id+".mp3"),out/(id+".partial.mp3"),out/(id+".json"),out/(id+".partial.json")): p.unlink(missing_ok=True)
         for p in cache.glob(id+"-*"):
             if p.is_symlink(): p.unlink()
             elif p.is_dir(): shutil.rmtree(p)
@@ -224,11 +228,11 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
 
     @asynccontextmanager
     async def lifespan(app):
-        nonlocal store,sessions,accounts
+        nonlocal store,sessions,accounts,groq
         safe_dirs(); lockpath=root/"service.lock"
         if lockpath.is_symlink(): raise RuntimeError("Unsafe service lock")
         fd=os.open(lockpath,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-        task=None; retention_task=None
+        task=None; retention_task=None; groq_task=None
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             basic_voices=os.environ.get("EDGE_TTS_BASIC_VOICES")
@@ -239,18 +243,23 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             if account_mode:
                 from .accounts import Accounts
                 accounts=Accounts(store,account_mailer)
+            groq=Groq(store,root,out)
             expire_audio(retry_pending=True)
+            for partial in out.glob('*.partial.json'):
+                if partial.is_file() and not partial.is_symlink(): partial.unlink()
             for orphan in out.glob('bulk-*.zip'):
                 if orphan.is_file() and not orphan.is_symlink(): orphan.unlink()
             # Tombstones retained for duplicate protection and cleanup on restart.
             stop.clear()
             retention_task=asyncio.create_task(retention_worker())
-            if start_worker: task=asyncio.create_task(worker())
+            if start_worker:
+                task=asyncio.create_task(worker())
+                groq_task=asyncio.create_task(groq.worker(stop))
             app.state.store=store
             yield
         finally:
             stop.set(); wake.set()
-            tasks=[t for t in (task,retention_task) if t is not None]
+            tasks=[t for t in (task,retention_task,groq_task) if t is not None]
             for t in tasks: t.cancel()
             if tasks: await asyncio.gather(*tasks,return_exceptions=True)
             os.close(fd)
@@ -293,7 +302,7 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             try: rate_limit(write_events,60)
             except HTTPException as e: return JSONResponse({"detail":e.detail},e.status_code)
         path=request.url.path
-        if path=="/api/preferences" or path.startswith("/api/preferences/") or path=="/api/jobs" or path.startswith("/api/jobs/") or (account_mode and (path=="/api/voices" or path.startswith(("/api/voices/","/api/subscription/")) or path=="/api/subscription")):
+        if path=="/api/groq" or path=="/api/preferences" or path.startswith("/api/preferences/") or path=="/api/jobs" or path.startswith("/api/jobs/") or (account_mode and (path=="/api/voices" or path.startswith(("/api/voices/","/api/subscription/")) or path=="/api/subscription")):
             if account_mode:
                 from .accounts import COOKIE
                 account=accounts.session(request.cookies.get(COOKIE)) if accounts else None
@@ -395,6 +404,14 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         data=body.model_dump();data["favorites"]=list(dict.fromkeys(data["favorites"]))
         store.save_preferences(data,owner=request.state.owner);return data
 
+    @app.get("/api/groq")
+    async def groq_status(request:Request): return groq.status(request.state.owner)
+    @app.put("/api/groq")
+    async def groq_save(body:GroqKey,request:Request): return await groq.save(request.state.owner,body.key.strip())
+    @app.delete("/api/groq",status_code=204)
+    async def groq_remove(request:Request):
+        groq.remove(request.state.owner); return Response(status_code=204)
+
     @app.post("/api/jobs",status_code=202)
     async def submit(body:JobIn,request:Request):
         try: script=validate_script(body.script)
@@ -458,7 +475,9 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
 
     @app.get("/api/jobs")
     async def jobs(request:Request,page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=20)):
-        return store.list(page,page_size,owner=request.state.owner)
+        result=store.list(page,page_size,owner=request.state.owner)
+        for item in result['items']: item['transcription_status']=groq.job_state(item['id'])
+        return result
 
     def chosen(body):
         if len(set(body.ids))!=len(body.ids): raise HTTPException(422,"Duplicate narration IDs")
@@ -468,6 +487,13 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         if job["status"]!="completed": raise Conflict("Audio not completed")
         path=out/(safe_id(job["id"])+".mp3")
         if path.is_symlink() or not path.is_file(): raise Missing("Audio file unavailable")
+        return path
+
+    def transcript(job):
+        media(job)
+        path=out/(safe_id(job["id"])+".json")
+        if groq.job_state(job["id"])!="completed" or path.is_symlink() or not path.is_file():
+            raise Missing("Transcription unavailable")
         return path
 
     def delete_ids(ids,owner):
@@ -494,7 +520,11 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         if zip_busy: raise HTTPException(429,"Another ZIP download is active")
         entries=[(store.get(id,owner=request.state.owner),None) for id in chosen(body)]
         entries=[(j,media(j)) for j,_ in entries]
-        size=sum(p.stat().st_size for _,p in entries)
+        transcripts={}
+        for j,_ in entries:
+            try: transcripts[j["id"]]=transcript(j)
+            except Missing: pass
+        size=sum(p.stat().st_size for _,p in entries)+sum(p.stat().st_size for p in transcripts.values())
         if size>ZIP_LIMIT: raise HTTPException(413,"ZIP limit is 64 MiB")
         async with admission: capacity(extra_bytes=size+1024**2)
         zip_busy=True
@@ -510,7 +540,10 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
                 path=Path(tmp.name)
             with zipfile.ZipFile(path,"w",compression=zipfile.ZIP_STORED) as z:
                 used=set()
-                for j,p in entries: z.write(p,unique_download_name(j["title"],used))
+                for j,p in entries:
+                    name=unique_download_name(j["title"],used)
+                    z.write(p,name)
+                    if j["id"] in transcripts: z.write(transcripts[j["id"]],name[:-4]+".json")
             return FileResponse(path,media_type="application/zip",filename="narrations.zip",background=BackgroundTask(cleanup_zip))
         except BaseException:
             cleanup_zip()
@@ -539,6 +572,10 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
     @app.get("/api/jobs/{id}/download")
     async def download(id:str,request:Request):
         j=store.get(safe_id(id),owner=request.state.owner);return FileResponse(media(j),media_type="audio/mpeg",filename=name_for(j["title"]))
+    @app.get("/api/jobs/{id}/transcript")
+    async def download_transcript(id:str,request:Request):
+        j=store.get(safe_id(id),owner=request.state.owner)
+        return FileResponse(transcript(j),media_type="application/json",filename=name_for(j["title"])[:-4]+".json")
     @app.post("/api/jobs/{id}/share")
     async def share(id:str,request:Request):
         token=store.share(safe_id(id),secrets.token_urlsafe(32),owner=request.state.owner);return {"url":origin.rstrip("/")+"/s/"+token}
