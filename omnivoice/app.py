@@ -195,3 +195,25 @@ def queue_action(job_id: str, action: str):
                 raise HTTPException(409, "Only failed Drive delivery can be retried")
             con.execute("UPDATE jobs SET delivery_status='pending', delivery_next_retry=0, drive_error='' WHERE job_id=?", (job_id,))
     return {"ok": True, "job_id": job_id, "action": action}
+
+@app.get("/tts/api/clone/drive-folders")
+def drive_folders():
+    import json
+    from voice_tenant import owner
+    from voice_clone_drive_spooler import rclone, REMOTE, DRIVE_ROOT
+    prefix = "vs_" + owner() + "__"
+    try:
+        result = rclone(["lsjson", "--dirs-only", "--max-depth", "1", f"{REMOTE}:{DRIVE_ROOT}"], timeout=20)
+        items = json.loads(result.stdout)
+        if not isinstance(items, list):
+            raise ValueError("Invalid listing")
+        names = set()
+        for item in items:
+            name = item.get("Name", "") if isinstance(item, dict) else ""
+            if isinstance(name, str) and name.startswith(prefix):
+                short = name[len(prefix):]
+                if short and len(name) <= 180 and "/" not in short and chr(92) not in short and not any(ord(c)<32 for c in short):
+                    names.add(short)
+        return {"ok":True, "folders":sorted(names, key=str.casefold)}
+    except Exception:
+        raise HTTPException(503, "Drive folders unavailable; use automatic destination or enter a new folder")

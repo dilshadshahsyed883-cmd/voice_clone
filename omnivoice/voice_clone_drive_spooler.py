@@ -373,9 +373,17 @@ def cleanup_verified(limit: int = 20) -> int:
 
 
 def main() -> None:
+    from process_lock import acquire
+    lock = acquire(ROOT, "drive")
+    recovered = False
     while True:
         try:
             init_db()
+            if not recovered and DB_PATH.exists():
+                # Existing hash checks make interrupted uploads safe to resume.
+                with db() as con:
+                    con.execute("UPDATE jobs SET delivery_status='upload_failed', delivery_next_retry=0, drive_error='Interrupted delivery; verifying remote hashes before retry' WHERE delivery_status='uploading'")
+                recovered = True
             processed = process_one()
             cleaned = cleanup_verified()
             if processed or cleaned:

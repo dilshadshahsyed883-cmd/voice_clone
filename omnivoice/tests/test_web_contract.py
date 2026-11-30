@@ -35,6 +35,16 @@ class WebContract(unittest.TestCase):
                     for tab in ("Production", "Voice Profiles", "GPU Config"):
                         self.assertIn(tab, page.text)
                     self.assertEqual(client.get("/tts/api/clone/profiles").json()["profiles"], [])
+                    from unittest.mock import Mock
+                    with patch("voice_clone_drive_spooler.rclone", return_value=Mock(stdout='[{"Name":"vs_testowner__Narration"},{"Name":"vs_other__Private"},{"Name":"unscoped"}]')):
+                        self.assertEqual(client.get("/tts/api/clone/drive-folders").json()["folders"], ["Narration"])
+                    from process_lock import acquire
+                    first = acquire(temp, "test-lane")
+                    try:
+                        with self.assertRaises(RuntimeError):
+                            acquire(temp, "test-lane")
+                    finally:
+                        first.close()
                     self.assertEqual(client.get("/tts/api/clone/worker/config").status_code, 404)
                     payload = {"profile_id": "CLV-TEST0000", "text": "test", "language": "hi", "engine": "chatterbox"}
                     self.assertEqual(client.post("/tts/api/clone/generate", json=payload).status_code, 403)

@@ -617,7 +617,14 @@ def process_one():
 
 
 def main():
+    from voice_clone_api import ROOT
+    from process_lock import acquire
+    lock = acquire(ROOT, "dispatcher")
     init_storage()
+    # Remote request may have been accepted before the process died. Do not
+    # silently regenerate an ambiguous job; preserve text and require review.
+    with db() as con:
+        con.execute("UPDATE jobs SET status='failed', finished_at=?, error='Interrupted generation; inspect remote worker before retrying', delivery_status='not_applicable' WHERE engine='omnivoice' AND status='processing'", (utc_now(),))
     while True:
         try:
             lifecycle_tick()
