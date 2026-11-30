@@ -7,7 +7,7 @@ import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from fastapi.routing import APIRoute
 
@@ -139,7 +139,7 @@ def home():
 
 # Reuse the proven route implementations, but do not register the legacy
 # worker or other engine submission endpoints.
-allowed = {"/tts/api/clone/profiles", "/tts/api/clone/profiles/{profile_id}",
+allowed = {"/tts/api/clone/profiles",
            
            "/tts/clone/audio/{filename}",
            "/tts/api/clone/batches/{batch_id}/pause", "/tts/api/clone/batches/{batch_id}/resume",
@@ -169,7 +169,7 @@ def batch(payload: vc.CloneBatchRequest):
 
 @app.post("/tts/api/clone/jobs/{job_id}/{action}")
 def queue_action(job_id: str, action: str):
-    """Serialize queue mutations against dispatcher and Drive claims."""
+    """Serialize queue mutations against dispatcher claims."""
     if action not in {"pause", "resume", "cancel", "retry"}:
         raise HTTPException(404, "Unknown queue action")
     from voice_tenant import owner
@@ -253,7 +253,6 @@ def transcript(job_id: str):
         raise HTTPException(404,"Transcript unavailable")
     return FileResponse(path,media_type="application/json",filename=(r["output_basename"] or job_id)+".json")
 
-@app.delete("/tts/api/clone/jobs/{job_id}")
 def delete_local(job_id: str):
     from voice_tenant import owner
     with vc.db() as db:
@@ -268,4 +267,97 @@ def delete_local(job_id: str):
         (vc.AUDIO_DIR/r["audio_file"]).unlink(missing_ok=True)
     vc._cleanup_text_rel(str(r["text_file"] or ""))
     groq.transcript_path(job_id).unlink(missing_ok=True)
+    return {"ok":True}
+
+@app.delete("/tts/api/clone/jobs/{job_id}")
+def delete_job(job_id: str):
+    return delete_local(job_id)
+
+class JobIds(BaseModel):
+    ids: list[str] = Field(min_length=1,max_length=100)
+
+class RenamePayload(BaseModel):
+    title: str = Field(min_length=1,max_length=180)
+
+@app.patch("/tts/api/clone/jobs/{job_id}")
+def rename_job(job_id: str,payload: RenamePayload):
+    from voice_tenant import owner
+    title=payload.title.strip()
+    if not title or "/" in title or chr(92) in title or any(ord(c)<32 for c in title):
+        raise HTTPException(422,"Enter a valid narration name")
+    with vc.db() as db:
+        result=db.execute("UPDATE jobs SET title=?,output_basename=? WHERE job_id=? AND owner_username=?",(title,title,job_id,owner()))
+        if not result.rowcount:
+            raise HTTPException(404,"Narration not found")
+    return {"ok":True}
+
+@app.post("/tts/api/clone/jobs/bulk-delete")
+def bulk_delete(payload: JobIds):
+    from voice_tenant import owner
+    ids=list(dict.fromkeys(payload.ids))
+    with vc.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows=[db.execute("SELECT * FROM jobs WHERE job_id=? AND owner_username=?",(id,owner())).fetchone() for id in ids]
+        if any(r is None for r in rows):
+            raise HTTPException(404,"Narration not found")
+        if any(r["status"]=="processing" for r in rows):
+            raise HTTPException(409,"Active remote generation cannot be cancelled; wait for completion")
+        db.executemany("DELETE FROM jobs WHERE job_id=?",[(id,) for id in ids])
+    for r in rows:
+        if r["audio_file"]:
+            (vc.AUDIO_DIR/r["audio_file"]).unlink(missing_ok=True)
+        vc._cleanup_text_rel(str(r["text_file"] or ""))
+        groq.transcript_path(r["job_id"]).unlink(missing_ok=True)
+    return {"ok":True}
+
+@app.post("/tts/api/clone/jobs/bulk-download")
+def bulk_download(payload: JobIds):
+    import tempfile
+    import zipfile
+    ids=list(dict.fromkeys(payload.ids))
+    archive=tempfile.TemporaryFile(dir=vc.TMP_DIR)
+    names=set()
+    try:
+        with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
+            for id in ids:
+                r=owned_job(id)
+                if r["status"]!="completed" or r["transcription_status"] in {"pending","running"}:
+                    raise HTTPException(409,"Select completed narrations with finished transcription")
+                audio=vc.AUDIO_DIR/str(r["audio_file"] or "")
+                if audio.parent!=vc.AUDIO_DIR or not audio.is_file():
+                    raise HTTPException(404,"Audio unavailable")
+                stem=r["output_basename"] or id
+                if stem in names:
+                    stem += "-"+id
+                names.add(stem)
+                z.write(audio,stem+".wav")
+                if r["transcription_status"]=="completed":
+                    path=groq.transcript_path(id)
+                    if not path.is_file():
+                        raise HTTPException(404,"Transcript unavailable")
+                    z.write(path,stem+".json")
+        archive.seek(0)
+    except Exception:
+        archive.close()
+        raise
+    def stream():
+        try:
+            while chunk:=archive.read(1024*1024):
+                yield chunk
+        finally:
+            archive.close()
+    return StreamingResponse(stream(),media_type="application/zip",headers={"Content-Disposition":'attachment; filename="narrations.zip"'})
+
+@app.delete("/tts/api/clone/profiles/{profile_id}")
+def delete_profile_local(profile_id: str):
+    from voice_tenant import owner
+    with vc.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT * FROM profiles WHERE profile_id=? AND owner_username=?",(profile_id,owner())).fetchone()
+        if not row:
+            raise HTTPException(404,"Profile not found")
+        if db.execute("SELECT 1 FROM jobs WHERE profile_id=? LIMIT 1",(profile_id,)).fetchone():
+            raise HTTPException(409,"Delete associated narrations first")
+        db.execute("DELETE FROM profiles WHERE profile_id=?",(profile_id,))
+    (vc.SAMPLES_DIR/row["sample_file"]).unlink(missing_ok=True)
     return {"ok":True}

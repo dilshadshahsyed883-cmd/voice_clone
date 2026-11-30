@@ -97,6 +97,27 @@ class WebContract(unittest.TestCase):
                         with patch("salad_lifecycle.LAST_POLL", 0):
                             tick()
                         self.assertEqual(post.call_count, 1)
+                    key="gsk_"+"a"*40
+                    with patch("groq_local.client") as session:
+                        session.return_value.__enter__.return_value.get.return_value=Mock(status_code=200)
+                        self.assertTrue(client.post("/tts/api/clone/groq",headers=headers,json={"key":key}).json()["configured"])
+                    with web.vc.db() as con:
+                        encrypted=con.execute("SELECT encrypted FROM omni_groq_keys").fetchone()[0]
+                        self.assertNotIn(key.encode(),encrypted)
+                        con.execute("INSERT INTO jobs(job_id,profile_id,text,created_at,owner_username,engine,status,output_basename,audio_file) VALUES('CLJ-GROQ000000','CLV-TEST0000','hello','now','testowner','omnivoice','completed','narration','test.wav')")
+                    (web.vc.AUDIO_DIR/"test.wav").write_bytes(b"audio")
+                    claimed=web.groq.claim()
+                    self.assertEqual(claimed["job_id"],"CLJ-GROQ000000")
+                    self.assertEqual(web.groq.cipher().decrypt(claimed["encrypted"]).decode(),key)
+                    web.groq.finish(claimed["job_id"],b'{"words":[],"segments":[]}')
+                    self.assertEqual(client.get("/tts/api/clone/jobs/CLJ-GROQ000000/transcript").status_code,200)
+                    self.assertIn("narration.wav",client.get("/tts/api/clone/jobs/CLJ-GROQ000000/download").headers["content-disposition"])
+                    zipped=client.post("/tts/api/clone/jobs/bulk-download",headers=headers,json={"ids":["CLJ-GROQ000000"]})
+                    import io,zipfile
+                    self.assertEqual(set(zipfile.ZipFile(io.BytesIO(zipped.content)).namelist()),{"narration.wav","narration.json"})
+                    self.assertEqual(client.post("/tts/api/clone/jobs/bulk-delete",headers=headers,json={"ids":["CLJ-GROQ000000"]}).status_code,200)
+                    self.assertFalse((web.vc.AUDIO_DIR/"test.wav").exists())
+                    self.assertEqual(client.delete("/tts/api/clone/groq",headers=headers).status_code,200)
                     self.assertEqual(client.post("/logout", headers=headers).status_code, 200)
                     self.assertEqual(client.get("/tts/api/clone/profiles").status_code, 401)
                     for _ in range(web.MAX_FAILURES):
