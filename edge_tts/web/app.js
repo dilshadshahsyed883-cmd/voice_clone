@@ -18,6 +18,34 @@
     return response.json();
   }
   const json = (method, body) => ({method,body:JSON.stringify(body)});
+  let groqBusy=false;
+  function groqConfigured(configured){
+    $("groq-open").textContent=configured?"Groq API key ✓":"Add Groq API key";
+    $("groq-remove").hidden=!configured;
+  }
+  function groqWorking(busy){
+    groqBusy=busy;
+    for(const id of ["groq-save","groq-remove","groq-close","groq-key"])$(id).disabled=busy;
+  }
+  $("groq-open").onclick=async()=>{
+    $("groq-key").value="";$("groq-message").textContent="";$("groq-dialog").showModal();groqWorking(true);
+    try{const d=await api("/groq");groqConfigured(d.configured);$("groq-message").textContent=d.configured?"Key saved. New narrations include JSON.":"";}
+    catch(e){$("groq-message").textContent=errorMessage(e);}finally{groqWorking(false);}
+  };
+  $("groq-close").onclick=()=>$("groq-dialog").close();
+  $("groq-dialog").addEventListener("cancel",e=>{if(groqBusy)e.preventDefault();});
+  $("groq-dialog").addEventListener("close",()=>{$("groq-key").value="";});
+  $("groq-form").onsubmit=async e=>{
+    e.preventDefault();if(groqBusy)return;const key=$("groq-key").value.trim();if(!key)return;
+    groqWorking(true);$("groq-message").textContent="Verifying…";
+    try{await api("/groq",json("PUT",{key}));groqConfigured(true);$("groq-key").value="";$("groq-message").textContent="Verified and saved.";}
+    catch(e){$("groq-message").textContent=errorMessage(e);}finally{groqWorking(false);}
+  };
+  $("groq-remove").onclick=async()=>{
+    if(groqBusy)return;groqWorking(true);
+    try{await api("/groq",{method:"DELETE"});groqConfigured(false);$("groq-key").value="";$("groq-message").textContent="Key removed.";}
+    catch(e){$("groq-message").textContent=errorMessage(e);}finally{groqWorking(false);}
+  };
   function empty(text,retry){return '<div class="empty">'+esc(text)+(retry?'<br><button data-action="'+retry+'">Retry</button>':"")+"</div>";}
   function voiceById(id){return state.voices.find(v=>v.id===id);}
   function updateEditor(){
@@ -161,7 +189,7 @@
       const duration=Math.max(0,Number(j.duration_seconds)||0), voiceName=esc(j.voice_name||voice?.name||j.voice_id);
       return '<article class="job" data-job="'+id+'"><div class="job-head"><input type="checkbox" data-action="select" data-id="'+id+'" aria-label="Select narration" '+(state.selected.has(j.id)?"checked ":"")+""+'><div class="job-info"><div class="job-title" title="'+esc(j.title)+'">'+esc(j.title||"Narration")+'</div><div class="job-meta"><span class="muted job-voice" title="'+voiceName+'">'+voiceName+'</span><span class="status '+(done?"completed":j.status==="failed"?"failed":"")+'">'+statusLabel(j.status)+'</span></div></div>'+'<details class="job-menu" data-id="'+id+'" '+(openMenu===j.id?"open":"")+'><summary aria-label="Narration actions">⋮</summary><div class="menu-items">'+'<button data-action="rename" data-id="'+id+'">✎ Rename</button>'+'<button class="danger" data-action="delete" data-id="'+id+'">Delete</button></div></details>'+'</div>'+
       (done?'<div class="audio-row"><button data-action="play" data-id="'+id+'" aria-label="Play or pause">'+(playing===j.id&&!audio.paused?"Ⅱ":"▷")+'</button><input type="range" class="seek" data-action="seek" data-id="'+id+'" min="0" max="'+duration+'" step="0.1" value="'+(playing===j.id?audio.currentTime:0)+'" aria-label="Audio position"><span class="time">'+fmt(playing===j.id?audio.currentTime:0)+' / '+fmt(duration)+'</span></div>':isActive?'<div class="job-progress'+(j.status==="queued"?" queued":"")+'" role="progressbar" aria-label="'+(j.status==="queued"?"Narration queued":"Generating narration")+'"><span aria-hidden="true"></span></div>':j.status==="failed"?'<p class="inline-error">'+esc(j.error||"Generation failed.")+'</p><button data-action="retry" data-id="'+id+'">Retry</button>':"")+
-      '<div class="job-bottom"><time>'+esc(jobDate(j.created_at))+'</time>'+(done?'<button data-action="share" data-id="'+id+'">Share</button><button data-action="download" data-id="'+id+'">↓ Download</button>':"")+'<button data-action="restore" data-id="'+id+'" title="Restore script and voice" aria-label="Restore script and voice">↶</button></div></article>';
+      '<div class="job-bottom"><time>'+esc(jobDate(j.created_at))+'</time>'+(done?'<button data-action="share" data-id="'+id+'">Share</button><button data-action="download" data-id="'+id+'">↓ Download</button>'+(j.transcription_status==="completed"?'<button data-action="transcript" data-id="'+id+'">JSON</button>':["pending","running"].includes(j.transcription_status)?'<span class="muted">Transcribing…</span>':j.transcription_status==="failed"?'<span class="muted">JSON unavailable</span>':""):"")+'<button data-action="restore" data-id="'+id+'" title="Restore script and voice" aria-label="Restore script and voice">↶</button></div></article>';
     }).join("")||empty("No narration history yet. Generate your first script.");
     $("history-list").parentElement.scrollTop=scroll;
     $("page-label").textContent="Page "+state.page+" of "+state.pages;
@@ -239,6 +267,7 @@
       switch(action){
         case "play":await playJob(j);break;
         case "download":downloadJob(j.id);break;
+        case "transcript":{const a=document.createElement("a");a.href="/api/jobs/"+enc(j.id)+"/transcript";a.download="";document.body.append(a);a.click();a.remove();break;}
         case "restore":{
           const restore=async()=>{const full=await api("/jobs/"+enc(j.id));if(typeof full.script!=="string")throw new Error("Original script unavailable");$("script").value=full.script;state.voice=full.voice_id||"";setControls(full);showVoice();persistPrefs();switchTab("settings");toast("Script, voice and controls restored.");};
           if($("script").value.trim())openAction("Restore narration?",'<p>This replaces the current editor text. It does not generate audio.</p>',"Restore",restore);else await restore();break;
@@ -367,7 +396,7 @@
     finally{batchBusy=false;state.submitting=false;updateEditor();$("batch-submit").disabled=false;$("batch-add").disabled=$("batch-scripts").children.length>=10;fields.forEach(f=>f.disabled=false);}
   };
   // Obtain the secure cookie before making any private API requests.
-  api("/session").then(session=>{if(session.mode==="registered"){if(!session.ok){window.location.replace("/account"+window.location.search);return;} registered=true;document.documentElement.classList.add("registered-workspace");$("registered-nav").hidden=false;api("/marketing/banner").then(d=>{if(d.banner){const el=$("generator-promotion");el.textContent=d.banner.text;el.href=d.banner.destination;el.hidden=false;}}).catch(()=>{});$("edge-nav").textContent="Voice Generator";$("account-link").hidden=false;refreshEntitlement();setInterval(()=>{if(!document.hidden)refreshEntitlement()},10000);}return Promise.allSettled([loadPrefs(),loadCatalog()]);}).catch(e=>{
+  api("/session").then(session=>{if(session.mode==="registered"){if(!session.ok){window.location.replace("/account"+window.location.search);return;} registered=true;document.documentElement.classList.add("registered-workspace");$("registered-nav").hidden=false;api("/marketing/banner").then(d=>{if(d.banner){const el=$("generator-promotion");el.textContent=d.banner.text;el.href=d.banner.destination;el.hidden=false;}}).catch(()=>{});$("edge-nav").textContent="Voice Generator";$("account-link").hidden=false;refreshEntitlement();setInterval(()=>{if(!document.hidden)refreshEntitlement()},10000);}return Promise.allSettled([loadPrefs(),loadCatalog(),api("/groq").then(d=>groqConfigured(d.configured))]);}).catch(e=>{
     state.prefsReady=false;showControls();updateEditor();connection("Workspace unavailable");
     $("settings-error").textContent="Workspace unavailable. Reload to retry: "+errorMessage(e);
     $("settings-error").hidden=false;

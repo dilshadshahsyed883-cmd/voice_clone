@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .core import split_script, PRODUCTION_CHUNK
 from . import subscriptions as billing
+from .groq_byok import migrate as migrate_groq, enqueue as enqueue_groq
 
 ACTIVE = ("queued", "processing")
 MAX_ACTIVE = 50
@@ -59,6 +60,7 @@ class Store:
                 db.execute("UPDATE jobs SET share_token=NULL WHERE owner_id=?", (LEGACY_OWNER,))
             elif "owner_id" not in columns:
                 raise RuntimeError("Private workspace schema incomplete")
+            migrate_groq(db)
             db.execute("CREATE INDEX IF NOT EXISTS job_owner ON jobs(owner_id,deleted,created_at)")
             db.execute("CREATE TABLE IF NOT EXISTS workspace_preferences(owner_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS session_signing(id INTEGER PRIMARY KEY CHECK(id=1), secret BLOB NOT NULL)")
@@ -185,6 +187,7 @@ class Store:
         db.execute("""INSERT INTO jobs(id,request_id,script,title,voice_id,voice_name,status,created_at,updated_at,total_chunks,rate,pitch,volume,owner_id)
                       VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
                    (id,request_id,script,title,voice["id"],voice["name"],stamp,stamp,len(split_script(script, PRODUCTION_CHUNK)),rate,pitch,volume,owner))
+        enqueue_groq(db,id,owner)
         self._join_turn(db,owner)
         return dict(db.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone())
 
