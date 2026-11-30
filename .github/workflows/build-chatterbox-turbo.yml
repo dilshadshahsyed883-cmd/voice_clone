@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'chatterbox_turbo/**'
+      - '!chatterbox_turbo/flash/**'
       - '.github/workflows/build-chatterbox-turbo.yml'
 permissions:
   contents: read
