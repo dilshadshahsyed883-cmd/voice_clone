@@ -193,7 +193,8 @@ class WebContract(unittest.TestCase):
                     with patch("salad_lifecycle.effective_omnivoice_config",return_value={"endpoint_url":"https://example.salad.cloud"}),patch("salad_lifecycle._read_secret",return_value="test"),patch("salad_lifecycle.requests.get",return_value=group),patch("salad_lifecycle.requests.post") as mutations:
                         self.assertEqual(client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json=lifecycle).status_code,409)
                         group.json.return_value["networking"]["dns"]="example.salad.cloud"
-                        self.assertEqual(client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json=lifecycle).status_code,200)
+                        self.assertEqual(client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json={**lifecycle,"idle_timeout":240}).status_code,200)
+                         self.assertEqual(client.get("/tts/api/clone/gpu-lifecycle").json()["settings"]["idle_timeout"],240)
                         approved="ghcr.io/dilshadshahsyed883-cmd/voice_clone@sha256:b6369a243e1f8bc8e8c43f4c55f6eb7d4399d9b85aaf1ded248c3c4eb78aad22"
                         group.json.return_value["container"]["image"]=approved
                         saved=client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json=lifecycle)

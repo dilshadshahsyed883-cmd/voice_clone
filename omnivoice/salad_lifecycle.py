@@ -17,8 +17,8 @@ def settings(con=None):
             return settings(connection)
     con.execute("CREATE TABLE IF NOT EXISTS omni_gpu_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)")
     row=con.execute("SELECT value FROM omni_gpu_settings WHERE id=1").fetchone()
-    if row: return json.loads(row[0])
-    return {"organization":os.environ.get("OMNI_SALAD_ORGANIZATION",""),"project":os.environ.get("OMNI_SALAD_PROJECT",""),"group":os.environ.get("OMNI_SALAD_CONTAINER_GROUP",""),"image":os.environ.get("OMNI_SALAD_IMAGE",""),"endpoint":os.environ.get("OMNI_SALAD_ENDPOINT","").rstrip("/"),"dedicated":os.environ.get("OMNI_SALAD_DEDICATED")=="1","exclusive":os.environ.get("OMNI_SALAD_EXCLUSIVE")=="1","threshold":8,"timer":20}
+    if row: return {"idle_timeout":60, **json.loads(row[0])}
+    return {"organization":os.environ.get("OMNI_SALAD_ORGANIZATION",""),"project":os.environ.get("OMNI_SALAD_PROJECT",""),"group":os.environ.get("OMNI_SALAD_CONTAINER_GROUP",""),"image":os.environ.get("OMNI_SALAD_IMAGE",""),"endpoint":os.environ.get("OMNI_SALAD_ENDPOINT","").rstrip("/"),"dedicated":os.environ.get("OMNI_SALAD_DEDICATED")=="1","exclusive":os.environ.get("OMNI_SALAD_EXCLUSIVE")=="1","threshold":8,"timer":20,"idle_timeout":60}
 
 def group_path(cfg=None):
     cfg=settings() if cfg is None else cfg
@@ -73,7 +73,7 @@ def status():
         cfg = {**cfg, "image": str((group.get("container") or {}).get("image") or "")}
         configured=True
     except (ValueError, requests.RequestException): configured=False
-    return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":cfg["exclusive"],"image_version":"Salad container image" if cfg["image"] else "","settings":cfg,"progress":r.get("progress"),"idle_remaining":max(0,60-int(time.time()-r["idle_since"])) if r.get("idle_since") else None,"reallocations":r.get("attempts",0)}
+    return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":cfg["exclusive"],"image_version":"Salad container image" if cfg["image"] else "","settings":cfg,"progress":r.get("progress"),"idle_remaining":max(0,cfg.get("idle_timeout",60)-int(time.time()-r["idle_since"])) if r.get("idle_since") else None,"reallocations":r.get("attempts",0)}
 
 def manual_start():
     from worker_registry import require_peer_stopped
@@ -150,11 +150,11 @@ def tick():
                 if busy(con) or r.get("uncertain") or not r.get("exclusive") or not cfg["exclusive"]:
                     r.pop("idle_since",None);save(con,r);return
                 since=r.setdefault("idle_since",now)
-                if now-since<60: save(con,r);return
+                if now-since<cfg.get("idle_timeout",60): save(con,r);return
                 # Hold the write transaction through the final readiness check and
                 # journal the stop before POST. New queue entries cannot be claimed.
                 if verified_group(path,image,headers)!="running" or busy(con): save(con,r);return
-                r.update(intent="stop",state="stopping",detail="60 seconds idle")
+                r.update(intent="stop",state="stopping",detail=f"{cfg.get('idle_timeout',60)} seconds idle")
                 save(con,r);con.commit()
                 post(path+"/stop",headers);return
             r.pop("idle_since",None)
@@ -197,7 +197,7 @@ def configure(values):
         if con.execute("SELECT 1 FROM jobs WHERE status='processing' LIMIT 1").fetchone() or r.get("uncertain") or r.get("intent"):
             raise ValueError("Finish active work and reconcile pending GPU operations first")
         endpoint=str(effective_omnivoice_config().get("endpoint_url") or "").rstrip("/")
-        cfg={**values,"endpoint":endpoint,"dedicated":True}
+        cfg={"idle_timeout":previous.get("idle_timeout",60),**values,"endpoint":endpoint,"dedicated":True}
         path,headers=identity(cfg)
         # Do not switch away from an existing active worker.
         if group_path(previous):

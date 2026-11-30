@@ -442,13 +442,14 @@ class LifecycleSettings(BaseModel):
     exclusive: bool
     threshold: int = Field(ge=1,le=100)
     timer: int = Field(ge=5,le=600)
+    idle_timeout: int | None = Field(default=None,ge=30,le=3600)
 
 @app.post("/tts/api/clone/gpu-lifecycle/config")
 def save_lifecycle_config(payload: LifecycleSettings):
     import requests
     from salad_lifecycle import configure
     try:
-        return configure(payload.model_dump())
+        return configure(payload.model_dump(exclude_none=True))
     except ValueError as exc:
         raise HTTPException(409,str(exc)) from None
     except requests.RequestException:

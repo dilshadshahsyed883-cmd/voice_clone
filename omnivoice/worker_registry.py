@@ -16,7 +16,7 @@ router = APIRouter(prefix="/tts/api/clone")
 Engine = Literal["omnivoice", "chatterbox"]
 
 DEFAULT = {"endpoint_url": "", "organization": "", "project": "", "group": "",
-           "threshold": 8, "timer": 20, "exclusive": True}
+           "threshold": 8, "timer": 20, "idle_timeout": 60, "exclusive": True}
 
 
 class WorkerSelection(BaseModel):
@@ -30,6 +30,7 @@ class ChatterboxPatch(BaseModel):
     group: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
     threshold: int | None = Field(default=None, ge=1, le=100)
     timer: int | None = Field(default=None, ge=5, le=600)
+    idle_timeout: int | None = Field(default=None, ge=30, le=3600)
     exclusive: bool | None = None
     salad_api_key: str = Field(default="", max_length=4096)
     api_token: str = Field(default="", max_length=4096)
@@ -42,6 +43,7 @@ class ChatterboxConfig(BaseModel):
     group: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
     threshold: int = Field(default=8, ge=1, le=100)
     timer: int = Field(default=20, ge=5, le=600)
+    idle_timeout: int | None = Field(default=None, ge=30, le=3600)
     exclusive: bool = True
     salad_api_key: str = Field(default="", max_length=4096)
     api_token: str = Field(default="", max_length=4096)
@@ -317,7 +319,7 @@ def cb_status():
                 detail="Select Chatterbox to manage this worker"
             return {"ok": True, "state": "ready" if ready else state, "start_allowed": selected == "chatterbox" and state == "stopped" and not journal,
                     "stop_allowed": bool(journal and state in {"running", "deploying"} and not journal.get("stop_intent")),
-                    "idle_remaining": max(0,60-int(time.time()-journal["idle_since"])) if journal.get("idle_since") else None,
+                    "idle_remaining": max(0,cb.get("idle_timeout",60)-int(time.time()-journal["idle_since"])) if journal.get("idle_since") else None,
                     "progress": 100 if ready else journal.get("progress"), "reallocations": journal.get("attempts",0),
                     "detail": detail}
         except (ValueError, requests.RequestException) as exc:
@@ -397,7 +399,7 @@ def qualification_tick():
                     journal.pop("idle_since",None)
                 else:
                     since=journal.setdefault("idle_since",now)
-                    if now-since>=60:
+                    if now-since>=cb.get("idle_timeout",60):
                         action=("stop",None)
                 cb_save_journal(con,journal)
             else:

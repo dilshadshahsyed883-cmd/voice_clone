@@ -28,7 +28,9 @@ class WorkerRegistryTests(unittest.TestCase):
                 self.assertEqual(wr.secrets()["api_token"], "token-test")
                 wr.select_worker(wr.WorkerSelection(worker="omnivoice"))
                 self.assertEqual(wr.get_workers()["chatterbox"]["group"], "cb")
-                wr.patch_chatterbox(wr.ChatterboxPatch(timer=25))
+                self.assertEqual(wr.get_workers()["chatterbox"]["idle_timeout"], 60)
+                wr.patch_chatterbox(wr.ChatterboxPatch(timer=25,idle_timeout=180))
+                self.assertEqual(wr.get_workers()["chatterbox"]["idle_timeout"], 180)
                 self.assertEqual(wr.get_workers()["chatterbox"]["timer"], 25)
                 self.assertEqual(wr.get_workers()["chatterbox"]["endpoint_url"], "https://cb.salad.cloud")
                 self.assertEqual(wr.secrets()["api_token"], "token-test")
@@ -131,12 +133,18 @@ class ChatterboxLifecycleTests(unittest.TestCase):
                     con.execute("CREATE TABLE jobs(engine TEXT,status TEXT)")
                     wr.cb_save_journal(con,{"path":"/group","observed_active":True,"idle_since":1})
                     con.execute("INSERT INTO jobs VALUES('chatterbox','waiting_worker')")
-                binding=("/group",{},"running",{}, {})
-                with patch.object(wr,"cb_binding",return_value=binding), patch.object(wr,"cb_status",return_value={"state":"ready"}), patch.object(wr,"cb_stop") as stop:
+                binding=("/group",{},"running",{"idle_timeout":180}, {})
+                with patch.object(wr,"cb_binding",return_value=binding), patch.object(wr,"cb_status",return_value={"state":"ready"}), patch.object(wr,"cb_stop") as stop, patch.object(wr.time,"time",return_value=200):
                     wr.qualification_tick()
                     stop.assert_not_called()
                     with wr.vc.db() as con:
                         con.execute("DELETE FROM jobs")
+                        j=wr.cb_journal(con)
+                        j["idle_since"]=100
+                        wr.cb_save_journal(con,j)
+                    wr.qualification_tick()
+                    stop.assert_not_called()
+                    with wr.vc.db() as con:
                         j=wr.cb_journal(con)
                         j["idle_since"]=1
                         wr.cb_save_journal(con,j)
