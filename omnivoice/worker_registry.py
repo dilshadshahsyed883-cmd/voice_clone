@@ -328,8 +328,9 @@ def cb_status():
 
 
 @router.get("/workers/chatterbox/status")
-def chatterbox_status():
-    return cb_status()
+def chatterbox_status(cached: bool = False):
+    from status_view import read_status
+    return read_status("chatterbox", cb_status, cached)
 
 
 @router.post("/workers/chatterbox/start")
@@ -373,14 +374,22 @@ def chatterbox_stop():
     return cb_status()
 
 
+CB_LAST_IDLE_POLL = None
+
+
 def qualification_tick():
     """Managed worker: verified idle stop and the existing Salad download policy."""
     from salad_lifecycle import get, post, percent
+    global CB_LAST_IDLE_POLL
     try:
         with vc.db() as con:
-            if not cb_journal(con) and public(con)["selected_config"]!="chatterbox":
+            journal=cb_journal(con)
+            if not journal and public(con)["selected_config"]!="chatterbox":
+                return
+            if not journal and CB_LAST_IDLE_POLL is not None and time.monotonic()-CB_LAST_IDLE_POLL<60:
                 return
         status=cb_status()
+        CB_LAST_IDLE_POLL=time.monotonic() if status.get("state") in {"stopped","Unverified"} else None
         action=None
         with vc.db() as con:
             con.execute("BEGIN IMMEDIATE")

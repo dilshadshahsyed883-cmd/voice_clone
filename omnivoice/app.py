@@ -422,9 +422,10 @@ def rename_profile(profile_id: str,payload: ProfileRename):
     return {"ok":True}
 
 @app.get("/tts/api/clone/gpu-lifecycle")
-def gpu_lifecycle_status():
+def gpu_lifecycle_status(cached: bool = False):
     from salad_lifecycle import status
-    return status()
+    from status_view import read_status
+    return read_status("omnivoice-lifecycle", status, cached)
 
 @app.post("/tts/api/clone/gpu-lifecycle/start")
 def gpu_lifecycle_start():

@@ -118,7 +118,12 @@ def percent(v):
 def tick():
     global LAST_POLL
     now=time.time()
-    if not group_path() or time.monotonic()-LAST_POLL<5: return
+    with db() as con:
+        cfg=settings(con)
+        previous=record(con)
+    if not group_path(cfg): return
+    inactive=(previous.get("state")=="stopped" or previous.get("detail")=="Management state unavailable; actions blocked") and not previous.get("intent") and not previous.get("uncertain")
+    if LAST_POLL and time.monotonic()-LAST_POLL<(60 if inactive else 5): return
     LAST_POLL=time.monotonic()
     try:
         with db() as con:

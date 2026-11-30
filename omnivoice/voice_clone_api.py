@@ -1017,9 +1017,10 @@ def _public_omnivoice_config() -> dict[str, Any]:
 
 
 @router.get("/tts/api/clone/omnivoice/config")
-def get_omnivoice_connection():
+def get_omnivoice_connection(cached: bool = False):
+    from status_view import read_status
     init_storage()
-    return _public_omnivoice_config()
+    return read_status("omnivoice-connection", _public_omnivoice_config, cached)
 
 
 @router.post("/tts/api/clone/omnivoice/test")
