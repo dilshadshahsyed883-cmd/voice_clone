@@ -55,6 +55,8 @@ def main():
                 page.locator("#tab-gpu").click()
                 expect(page.locator("#gpu-config")).to_be_visible()
                 expect(page.locator("#salad-org")).to_be_visible()
+                expect(page.locator("#salad-image")).to_have_count(0)
+                expect(page.locator("#gpu-image-version")).to_be_visible()
                 expect(page.locator("#threshold")).to_have_value("8")
                 page.locator('[data-step="threshold:1"]').click()
                 expect(page.locator("#threshold")).to_have_value("9")

@@ -8,6 +8,11 @@ from voice_clone_api import db, effective_omnivoice_config, _read_secret, omnivo
 API="https://api.salad.com/api/public"
 LAST_POLL=0
 LOG=logging.getLogger(__name__)
+# Approved immutable runtime images, derived from successful GHCR build evidence.
+APPROVED_IMAGES={
+    "ghcr.io/dilshadshahsyed883-cmd/voice_clone@sha256:b6369a243e1f8bc8e8c43f4c55f6eb7d4399d9b85aaf1ded248c3c4eb78aad22": "OmniVoice v0.1.4 (English-first)",
+}
+
 
 def settings(con=None):
     if con is None:
@@ -33,16 +38,21 @@ def record(con):
 def save(con,r):
     con.execute("INSERT OR REPLACE INTO omni_gpu_lifecycle VALUES(1,?)",(json.dumps(r),))
 
+def identity(cfg):
+    path=group_path(cfg)
+    endpoint=str(effective_omnivoice_config().get("endpoint_url") or "").rstrip("/")
+    key=_read_secret(omnivoice_salad_key_file())
+    if not path or not endpoint or cfg["endpoint"]!=endpoint or not key:
+        raise ValueError("Dedicated group, matching endpoint and Salad API key required")
+    return path,{"Salad-Api-Key":key,"Accept":"application/json","Cache-Control":"no-cache"}
+
 def binding(cfg=None):
     cfg=settings() if cfg is None else cfg
-    path=group_path(cfg)
+    path,headers=identity(cfg)
     image=cfg["image"]
-    endpoint=str(effective_omnivoice_config().get("endpoint_url") or "").rstrip("/")
-    expected=cfg["endpoint"]
-    key=_read_secret(omnivoice_salad_key_file())
-    if not path or not re.fullmatch(r".+@sha256:[a-f0-9]{64}",image) or not endpoint or expected!=endpoint or not key:
-        raise ValueError("Dedicated group, pinned image, matching endpoint and key required")
-    return path,image,{"Salad-Api-Key":key,"Accept":"application/json","Cache-Control":"no-cache"}
+    if not re.fullmatch(r".+@sha256:[a-f0-9]{64}",image):
+        raise ValueError("Verified image required; verify and save lifecycle settings")
+    return path,image,headers
 
 def get(path,headers):
     r=requests.get(API+path,headers=headers,timeout=(3,8),allow_redirects=False)
@@ -67,7 +77,7 @@ def status():
         binding(cfg)
         configured=True
     except ValueError: configured=False
-    return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":cfg["exclusive"],"settings":cfg,"progress":r.get("progress"),"idle_remaining":max(0,60-int(time.time()-r["idle_since"])) if r.get("idle_since") else None,"reallocations":r.get("attempts",0)}
+    return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":cfg["exclusive"],"image_version":next((v for k,v in APPROVED_IMAGES.items() if cfg["image"].split("@")[-1]==k.split("@")[-1]),"Previously pinned image" if cfg["image"] else ""),"settings":cfg,"progress":r.get("progress"),"idle_remaining":max(0,60-int(time.time()-r["idle_since"])) if r.get("idle_since") else None,"reallocations":r.get("attempts",0)}
 
 def manual_start():
     with db() as con:
@@ -79,7 +89,7 @@ def manual_start():
         if state!="stopped" or r.get("intent")=="start":
             raise ValueError("Start requires confirmed stopped group and no outstanding start")
         # A confirmed stopped group establishes a fresh exclusive session.
-        r={"group":path,"state":"starting","intent":"start","exclusive":os.environ.get("OMNI_SALAD_EXCLUSIVE")=="1","attempts":0}
+        r={"group":path,"state":"starting","intent":"start","exclusive":cfg["exclusive"],"attempts":0}
         save(con,r)
     post(path+"/start",headers)
     return status()
@@ -190,13 +200,20 @@ def configure(values):
             raise ValueError("Finish active work and reconcile pending GPU operations first")
         endpoint=str(effective_omnivoice_config().get("endpoint_url") or "").rstrip("/")
         cfg={**values,"endpoint":endpoint,"dedicated":True}
-        path,image,headers=binding(cfg)
+        path,headers=identity(cfg)
         # Do not switch away from an existing active worker.
         if group_path(previous):
             old_path,old_image,old_headers=binding(previous)
             if old_path!=path and verified_group(old_path,old_image,old_headers)!="stopped":
                 raise ValueError("Previous worker must be stopped")
         g=get(path,headers)
+        image=str((g.get("container") or {}).get("image") or "")
+        # Only accept an immutable published, approved OmniVoice runtime.
+        # Canonicalize the optional version tag when Salad reports tag@digest.
+        match=re.fullmatch(r"(ghcr\.io/dilshadshahsyed883-cmd/voice_clone)(?::[a-zA-Z0-9_.-]+)?(@sha256:[a-f0-9]{64})",image)
+        if not match or match.group(1)+match.group(2) not in APPROVED_IMAGES:
+            raise ValueError("Installed image is not an approved digest-pinned OmniVoice runtime")
+        cfg["image"]=image
         dns=str((g.get("networking") or {}).get("dns") or "").rstrip("/")
         if dns and not dns.startswith("https://"): dns="https://"+dns
         if dns!=endpoint or (g.get("networking") or {}).get("auth") is not True:

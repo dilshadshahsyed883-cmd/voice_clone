@@ -429,7 +429,6 @@ class LifecycleSettings(BaseModel):
     organization: str = Field(min_length=2,max_length=63)
     project: str = Field(min_length=2,max_length=63)
     group: str = Field(min_length=2,max_length=63)
-    image: str = Field(min_length=20,max_length=500)
     exclusive: bool
     threshold: int = Field(ge=1,le=100)
     timer: int = Field(ge=5,le=600)

@@ -180,14 +180,19 @@ class WebContract(unittest.TestCase):
                     self.assertEqual(client.post("/tts/api/clone/jobs/bulk-delete",headers=headers,json={"ids":["CLJ-GROQ000000"]}).status_code,200)
                     self.assertFalse((web.vc.AUDIO_DIR/"test.wav").exists())
                     self.assertEqual(client.delete("/tts/api/clone/groq",headers=headers).status_code,200)
-                    lifecycle={"organization":"org","project":"project","group":"omni","image":image,"exclusive":True,"threshold":20,"timer":60}
+                    lifecycle={"organization":"org","project":"project","group":"omni","exclusive":True,"threshold":20,"timer":60}
                     group.json.return_value["current_state"]["status"]="stopped"
                     group.json.return_value["networking"]={"dns":"wrong.salad.cloud","auth":True}
                     with patch("salad_lifecycle.effective_omnivoice_config",return_value={"endpoint_url":"https://example.salad.cloud"}),patch("salad_lifecycle._read_secret",return_value="test"),patch("salad_lifecycle.requests.get",return_value=group),patch("salad_lifecycle.requests.post") as mutations:
                         self.assertEqual(client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json=lifecycle).status_code,409)
                         group.json.return_value["networking"]["dns"]="example.salad.cloud"
+                        self.assertEqual(client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json=lifecycle).status_code,409)
+                        approved="ghcr.io/dilshadshahsyed883-cmd/voice_clone@sha256:b6369a243e1f8bc8e8c43f4c55f6eb7d4399d9b85aaf1ded248c3c4eb78aad22"
+                        group.json.return_value["container"]["image"]=approved
                         saved=client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json=lifecycle)
                         self.assertEqual(saved.status_code,200,saved.text)
+                        self.assertEqual(saved.json()["settings"]["image"],approved)
+                        self.assertIn("v0.1.4",saved.json()["image_version"])
                         self.assertEqual(saved.json()["settings"]["threshold"],20)
                         self.assertEqual(saved.json()["settings"]["timer"],60)
                         self.assertEqual(saved.json()["state"],"stopped")
