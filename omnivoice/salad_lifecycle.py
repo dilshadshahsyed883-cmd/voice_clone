@@ -8,10 +8,7 @@ from voice_clone_api import db, effective_omnivoice_config, _read_secret, omnivo
 API="https://api.salad.com/api/public"
 LAST_POLL=0
 LOG=logging.getLogger(__name__)
-# Approved immutable runtime images, derived from successful GHCR build evidence.
-APPROVED_IMAGES={
-    "ghcr.io/dilshadshahsyed883-cmd/voice_clone@sha256:b6369a243e1f8bc8e8c43f4c55f6eb7d4399d9b85aaf1ded248c3c4eb78aad22": "OmniVoice v0.1.4 (English-first)",
-}
+# The operator manages images in Salad; image references are informational only.
 
 
 def settings(con=None):
@@ -49,10 +46,7 @@ def identity(cfg):
 def binding(cfg=None):
     cfg=settings() if cfg is None else cfg
     path,headers=identity(cfg)
-    image=cfg["image"]
-    if not re.fullmatch(r".+@sha256:[a-f0-9]{64}",image):
-        raise ValueError("Verified image required; verify and save lifecycle settings")
-    return path,image,headers
+    return path, None, headers
 
 def get(path,headers):
     r=requests.get(API+path,headers=headers,timeout=(3,8),allow_redirects=False)
@@ -61,7 +55,7 @@ def get(path,headers):
 
 def verified_group(path,image,headers):
     g=get(path,headers)
-    if type(g.get("replicas")) is not int or g["replicas"]!=1 or g.get("autostart_policy") is not False or g.get("pending_change") or g.get("container",{}).get("image")!=image:
+    if type(g.get("replicas")) is not int or g["replicas"]!=1 or g.get("autostart_policy") is not False or g.get("pending_change") or not str((g.get("container") or {}).get("image") or "").strip() or g.get("scheduled_scaling_enabled") is True:
         raise ValueError("Dedicated group verification failed")
     return g.get("current_state",{}).get("status")
 
@@ -74,10 +68,12 @@ def status():
         r=record(con)
         cfg=settings(con)
     try:
-        binding(cfg)
+        path, _, headers = binding(cfg)
+        group = get(path, headers)
+        cfg = {**cfg, "image": str((group.get("container") or {}).get("image") or "")}
         configured=True
-    except ValueError: configured=False
-    return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":cfg["exclusive"],"image_version":next((v for k,v in APPROVED_IMAGES.items() if cfg["image"].split("@")[-1]==k.split("@")[-1]),"Previously pinned image" if cfg["image"] else ""),"settings":cfg,"progress":r.get("progress"),"idle_remaining":max(0,60-int(time.time()-r["idle_since"])) if r.get("idle_since") else None,"reallocations":r.get("attempts",0)}
+    except (ValueError, requests.RequestException): configured=False
+    return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":cfg["exclusive"],"image_version":"Salad container image" if cfg["image"] else "","settings":cfg,"progress":r.get("progress"),"idle_remaining":max(0,60-int(time.time()-r["idle_since"])) if r.get("idle_since") else None,"reallocations":r.get("attempts",0)}
 
 def manual_start():
     from worker_registry import require_peer_stopped
@@ -210,18 +206,15 @@ def configure(values):
                 raise ValueError("Previous worker must be stopped")
         g=get(path,headers)
         image=str((g.get("container") or {}).get("image") or "")
-        # Only accept an immutable published, approved OmniVoice runtime.
-        # Canonicalize the optional version tag when Salad reports tag@digest.
-        match=re.fullmatch(r"(ghcr\.io/dilshadshahsyed883-cmd/voice_clone)(?::[a-zA-Z0-9_.-]+)?(@sha256:[a-f0-9]{64})",image)
-        if not match or match.group(1)+match.group(2) not in APPROVED_IMAGES:
-            raise ValueError("Installed image is not an approved digest-pinned OmniVoice runtime")
+        if not image.strip():
+            raise ValueError("Container image is missing")
         cfg["image"]=image
         dns=str((g.get("networking") or {}).get("dns") or "").rstrip("/")
         if dns and not dns.startswith("https://"): dns="https://"+dns
         if dns!=endpoint or (g.get("networking") or {}).get("auth") is not True:
             raise ValueError("Salad gateway must match saved endpoint and require authentication")
         if verified_group(path,image,headers)!="stopped":
-            raise ValueError("Group must be stopped, one replica, auto-start disabled and image digest must match")
+            raise ValueError("Group must be stopped, one replica, auto-start and scheduled scaling disabled")
         con.execute("INSERT OR REPLACE INTO omni_gpu_settings VALUES(1,?)",(json.dumps(cfg),))
         save(con,{"group":path,"state":"stopped","detail":"Verified dedicated group","attempts":0})
     return status()

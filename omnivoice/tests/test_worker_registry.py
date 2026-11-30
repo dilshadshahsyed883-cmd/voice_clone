@@ -96,3 +96,17 @@ class QualificationStartTests(unittest.TestCase):
                     wr.cb_status()
                 with wr.vc.db() as con:
                     self.assertEqual(wr.cb_journal(con),{})
+
+
+class OperatorManagedImageTests(unittest.TestCase):
+    def test_chatterbox_accepts_rotated_image_and_checks_gateway(self):
+        import worker_registry as wr
+        config = {"organization":"org","project":"proj","group":"cb","endpoint_url":"https://cb.salad.cloud","exclusive":True}
+        group = {"replicas":1,"autostart_policy":False,"networking":{"dns":"cb.salad.cloud","auth":True},"current_state":{"status":"stopped"},"container":{"image":"ghcr.io/example/chatterbox:v2"}}
+        with patch.object(wr,"public",return_value={"chatterbox":config}), patch.object(wr,"secrets",return_value={"salad_api_key":"key","api_token":"token"}), patch("salad_lifecycle.get",return_value=group):
+            self.assertEqual(wr.cb_binding(None)[2],"stopped")
+            group["container"]["image"]="ghcr.io/example/chatterbox:v3"
+            self.assertEqual(wr.cb_binding(None)[2],"stopped")
+            group["networking"]["dns"]="wrong.salad.cloud"
+            with self.assertRaisesRegex(ValueError,"endpoint"):
+                wr.cb_binding(None)

@@ -12,7 +12,6 @@ import voice_clone_api as vc
 
 router = APIRouter(prefix="/tts/api/clone")
 Engine = Literal["omnivoice", "chatterbox"]
-CB_IMAGE = "ghcr.io/dilshadshahsyed883-cmd/voice_clone@sha256:14f33ffa7aa14f34e41e467b1e90eaab3b4bda87fd41cfef129b86a97baeb674"
 
 DEFAULT = {"endpoint_url": "", "organization": "", "project": "", "group": "",
            "threshold": 8, "timer": 20, "exclusive": True}
@@ -132,7 +131,7 @@ def require_chatterbox_stopped(cb, keys):
     if dns and not dns.startswith("https://"):
         dns = "https://" + dns
     if (type(group.get("replicas")) is not int or group["replicas"] != 1
-            or group.get("autostart_policy") is not False or group.get("pending_change")
+            or group.get("autostart_policy") is not False or group.get("scheduled_scaling_enabled") is True or group.get("pending_change")
             or network.get("auth") is not True or dns != cb["endpoint_url"]
             or (group.get("current_state") or {}).get("status") != "stopped"):
         raise ValueError("Chatterbox must be a verified, authenticated, stopped group with autostart disabled")
@@ -213,11 +212,18 @@ def cb_binding(con):
     if dns and not dns.startswith("https://"):
         dns = "https://" + dns
     image = str((group.get("container") or {}).get("image") or "")
-    canonical = re.sub(r"(?<=voice_clone):[A-Za-z0-9_.-]+(?=@sha256:)", "", image)
-    if (canonical != CB_IMAGE or type(group.get("replicas")) is not int or group["replicas"] != 1
-            or group.get("autostart_policy") is not False or group.get("pending_change")
-            or network.get("auth") is not True or dns != cb["endpoint_url"]):
-        raise ValueError("Use the published digest-pinned Chatterbox image, authenticated matching gateway, one replica and autostart off")
+    if not image.strip():
+        raise ValueError("Container image missing in Salad")
+    if type(group.get("replicas")) is not int or group["replicas"] != 1:
+        raise ValueError("Set Salad replicas to 1")
+    if group.get("autostart_policy") is not False or group.get("scheduled_scaling_enabled") is True:
+        raise ValueError("Disable Salad autostart and scheduled scaling")
+    if group.get("pending_change"):
+        raise ValueError("Apply pending Salad container changes first")
+    if network.get("auth") is not True:
+        raise ValueError("Enable Salad gateway authentication")
+    if dns != cb["endpoint_url"]:
+        raise ValueError("Saved endpoint does not match Salad gateway")
     state = (group.get("current_state") or {}).get("status")
     return path, headers, state, cb, keys
 
@@ -263,7 +269,7 @@ def chatterbox_start():
             cb_save_journal(con, {"path": path, "started_at": time.time(), "observed_active": False})
         post(path + "/start", headers)
     except (ValueError, requests.RequestException):
-        raise HTTPException(409, "Start blocked or unconfirmed. Check both worker states and the pinned image; do not repeat an uncertain start.") from None
+        raise HTTPException(409, "Start blocked or unconfirmed. Check both worker states and Salad settings; do not repeat an uncertain start.") from None
     return cb_status()
 
 
