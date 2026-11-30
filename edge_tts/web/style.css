@@ -46,7 +46,7 @@ button.primary.needs-voice,button.primary.needs-voice:hover:not(:disabled){opaci
 @media(max-width:520px){.registered-workspace .workspace{display:flex;flex-direction:column}.registered-workspace .top{gap:7px}.registered-workspace .account-chip{font-size:10px;padding:4px}.registered-workspace .connection{display:none}.registered-workspace .navigation{flex-shrink:0}.generator-heading #generator-quota{margin-left:0}.batch-script{flex-direction:column}}
 
 /* Optional Groq control, no new settings panel. */
-#settings-panel:not([hidden]){display:flex;flex-direction:column;}
+#settings-panel:not([hidden]){display:flex;flex-direction:column;flex:1;min-height:0;}
 .groq-link{margin-top:auto;align-self:flex-end;font-size:12px;border:0;background:transparent;opacity:.75;padding:10px 0;}
 .groq-link:hover{opacity:1;text-decoration:underline;}
 .groq-dialog{width:min(360px,calc(100vw - 24px));}
