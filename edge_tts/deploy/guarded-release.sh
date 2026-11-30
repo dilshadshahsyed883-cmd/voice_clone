@@ -84,7 +84,7 @@ DIGEST="$(sha256sum "$WORK/web.tar" | awk '{print $1}')"
 mkdir "$WORK/web"
 tar -xf "$WORK/web.tar" -C "$WORK/web" --no-same-owner
 SRC="$WORK/web"
-for f in run.py requirements.txt deploy/edge-tts-web.service deploy/edge-tts-web.env.example deploy/guarded-release.sh deploy/check-env.py deploy/nginx-cutover.sh deploy/release-ready.py deploy/reuse-packages.py; do
+for f in run.py requirements.txt deploy/edge-tts-web.service deploy/edge-tts-web.env.example deploy/guarded-release.sh deploy/check-env.py deploy/nginx-cutover.sh deploy/release-ready.py deploy/reuse-packages.py deploy/verify-ci.py; do
   [[ -f "$SRC/$f" ]] || fail "Missing release file $f"
 done
 bash -n "$SRC/deploy/guarded-release.sh"
@@ -155,6 +155,10 @@ if [[ "$MODE" == stage && ( -n "$OLD" || -e "$DATA/jobs.sqlite3" || -L "$DATA/jo
 fi
 echo "PREFLIGHT=PASS SHA=$SHA ARCHIVE_SHA256=$DIGEST"
 if [[ "$MODE" == preflight ]]; then DONE=1; exit 0; fi
+curl -fsS --proto '=https' --connect-timeout 10 --max-time 25 \
+  -H 'Accept: application/vnd.github+json' \
+  "https://api.github.com/repos/dilshadshahsyed883-cmd/voice_clone/actions/workflows/edge-tts-source-tests.yml/runs?branch=main&event=push&head_sha=$SHA&per_page=20" \
+  | python3 "$SRC/deploy/verify-ci.py" "$SHA"
 STAGE="$ROOT/releases/$SHA"
 [[ ! -e "$STAGE" && ! -L "$STAGE" ]] || fail 'Candidate already exists; inspect rather than overwrite'
 install -d -o root -g root -m 0755 "$STAGE"
@@ -162,54 +166,54 @@ install -d -o root -g root -m 0755 "$STAGE/edge_tts"
 tar -xf "$WORK/web.tar" -C "$STAGE/edge_tts" --no-same-owner
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
-# Each release still owns its own venv and interpreter entry points.
-# Copy only installed modules from the verified current release, never share
-# mutable environments or copy venv scripts with absolute old-release shebangs.
+# Immutable shared dependency runtime, keyed by requirements and host interpreter.
+RUNTIMES="$ROOT/runtimes"
+safe_dir "$RUNTIMES" root 755
 PIP_CACHE="$ROOT/pip-cache"
 safe_dir "$PIP_CACHE" "$USER_NAME" 700
-make_venv(){
-  install -d -o "$USER_NAME" -g "$(id -gn "$USER_NAME")" -m 0755 "$STAGE/.venv"
-  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" bash -c 'umask 022; exec python3 -m venv "$1"' _ "$STAGE/.venv"
-  chown -hR root:root "$STAGE/.venv"
-  chmod -R go-w "$STAGE/.venv"
-}
-check_packages(){
-  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" PYTHONDONTWRITEBYTECODE=1 "$STAGE/.venv/bin/python" -m pip check &&
-  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" PYTHONDONTWRITEBYTECODE=1 "$STAGE/.venv/bin/python" -m pip install --dry-run --no-index --disable-pip-version-check -r "$STAGE/edge_tts/requirements.txt" > "$WORK/requirements-check.log" 2>&1
-}
-make_venv
-REUSED=0
-if [[ -n "$OLD" ]] && python3 "$SRC/deploy/reuse-packages.py" "$OLD" "$STAGE" && check_packages; then
-  REUSED=1
-  echo 'DEPENDENCIES_REUSED=PASS'
+RUNTIME_KEY="$(
+  {
+    sha256sum "$STAGE/edge_tts/requirements.txt" | awk '{print $1}'
+    python3 -VV
+    sha256sum "$(readlink -f "$(command -v python3)")" | awk '{print $1}'
+    uname -m
+    cat /etc/os-release
+  } | sha256sum | awk '{print $1}'
+)"
+RUNTIME="$RUNTIMES/$RUNTIME_KEY"
+if [[ -e "$RUNTIME" || -L "$RUNTIME" ]]; then
+  [[ -d "$RUNTIME" && ! -L "$RUNTIME" && "$(stat -c '%U:%a' "$RUNTIME")" == root:755 ]] || fail 'Unsafe cached runtime'
+  [[ -f "$RUNTIME/.verified" && ! -L "$RUNTIME/.verified" && "$(stat -c '%U:%a' "$RUNTIME/.verified")" == root:644 && "$(cat "$RUNTIME/.verified")" == "$RUNTIME_KEY" ]] || fail 'Incomplete cached runtime; inspect before retry'
+  [[ -z "$(find "$RUNTIME" -xdev ! -type l \( ! -user root -o -perm /022 \) -print -quit)" ]] || fail 'Cached runtime is writable or untrusted'
+  echo 'DEPENDENCIES=REUSED'
 else
-  # A failed copy or dependency check cannot contaminate a fresh install.
-  [[ "$STAGE" == "$ROOT/releases/$SHA" ]] || fail 'Unexpected candidate path'
-  rm -rf -- "$STAGE/.venv"
-  make_venv
-  chown -hR "$USER_NAME:$(id -gn "$USER_NAME")" "$STAGE/.venv"
-  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" bash -c 'umask 022; exec "$1/bin/python" -m pip install --disable-pip-version-check --cache-dir "$3" -r "$2"' _ "$STAGE/.venv" "$STAGE/edge_tts/requirements.txt" "$PIP_CACHE"
-  chown -hR root:root "$STAGE/.venv"
-  chmod -R go-w "$STAGE/.venv"
-  check_packages || fail 'Fresh dependency validation failed'
-  echo 'DEPENDENCIES_FRESH_INSTALL=PASS'
+  install -d -o "$USER_NAME" -g "$(id -gn "$USER_NAME")" -m 0755 "$RUNTIME"
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" bash -c 'umask 022; exec python3 -m venv "$1"' _ "$RUNTIME"
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" bash -c 'umask 022; exec "$1/bin/python" -m pip install --disable-pip-version-check --cache-dir "$3" -r "$2"' _ "$RUNTIME" "$STAGE/edge_tts/requirements.txt" "$PIP_CACHE"
+  chown -hR root:root "$RUNTIME"
+  chmod -R go-w "$RUNTIME"
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" "$RUNTIME/bin/python" -m pip check
+  printf '%s\n' "$RUNTIME_KEY" > "$RUNTIME/.verified"
+  chmod 0644 "$RUNTIME/.verified"
+  echo 'DEPENDENCIES=INSTALLED'
 fi
-# All source/engine/SDK tests below remain mandatory on both paths.
-# Tests use disposable configuration, never the live environment. No EXE/CI build.
+ln -s "$RUNTIME" "$STAGE/.venv"
+# Host-only smoke; full suite is the exact-SHA GitHub gate.
 (
   cd "$STAGE"
-  TESTROOT="$(mktemp -d /tmp/edge-tests.XXXXXXXX)"
-  chown "$USER_NAME:$(id -gn "$USER_NAME")" "$TESTROOT"
-  chmod 0700 "$TESTROOT"
-  trap 'rm -rf -- "$TESTROOT"' EXIT
-  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$TESTROOT" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$STAGE" "$STAGE/.venv/bin/python" -m unittest discover -s "$STAGE/edge_tts/tests" -v
-  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$TESTROOT" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$STAGE" "$STAGE/.venv/bin/python" "$STAGE/edge_tts/deploy/release-ready.py" --source
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" PYTHONDONTWRITEBYTECODE=1 "$STAGE/.venv/bin/python" -m pip check
+  runuser -u "$USER_NAME" -- env -i PATH=/usr/bin:/bin HOME="$DATA" PYTHONDONTWRITEBYTECODE=1 "$STAGE/.venv/bin/python" -c 'import fastapi, uvicorn, httpx, sqlite3; from cryptography.fernet import Fernet; from edge_tts.run import create_app; from edge_tts.engine import render_job; create_app(start_worker=False, account_mode=False)'
 )
+echo 'VPS_RUNTIME_SMOKE=PASS'
 [[ "$(remote_main)" == "$SHA" ]] || fail 'Main changed while testing; no promotion'
 BACKUP="$(mktemp -d "$BACKUPS/release.XXXXXXXX")"
 cp -p "$CONF/edge-tts-web.env" "$BACKUP/private-env"
 cp -p "$UNIT" "$BACKUP/service"
 cp -p "$HELPER" "$BACKUP/helper"
+if [[ -e "$DATA/groq-encryption.key" || -L "$DATA/groq-encryption.key" ]]; then
+  [[ -f "$DATA/groq-encryption.key" && ! -L "$DATA/groq-encryption.key" && "$(stat -c '%a' "$DATA/groq-encryption.key")" == 600 ]] || fail 'Unsafe Groq encryption key backup source'
+  install -o root -g root -m 0600 "$DATA/groq-encryption.key" "$BACKUP/groq-encryption.key"
+fi
 printf '%s\n' "$OLD" > "$BACKUP/previous-release"
 printf '%s\n' "$DIGEST" > "$BACKUP/archive-sha256"
 python3 - "$DATA" "$BACKUP" <<'PY'
