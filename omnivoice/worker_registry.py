@@ -19,6 +19,12 @@ DEFAULT = {"endpoint_url": "", "organization": "", "project": "", "group": "",
            "threshold": 8, "timer": 20, "idle_timeout": 60, "exclusive": True}
 
 
+INFERENCE_DEFAULT = {"backend":"torch","batch_size":2}
+
+class InferenceSettings(BaseModel):
+    backend: Literal["torch","flashinfer"] = "torch"
+    batch_size: Literal[1,2,4,8] = 2
+
 class WorkerSelection(BaseModel):
     worker: Engine
 
@@ -54,8 +60,28 @@ def migrate(con):
         id INTEGER PRIMARY KEY CHECK(id=1),
         worker TEXT NOT NULL CHECK(worker IN ('omnivoice','chatterbox')))""")
     con.execute("INSERT OR IGNORE INTO voice_worker_view VALUES(1,'omnivoice')")
+    con.execute("CREATE TABLE IF NOT EXISTS chatterbox_inference (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)")
     con.execute("""CREATE TABLE IF NOT EXISTS voice_worker_staged (
         worker TEXT PRIMARY KEY CHECK(worker='chatterbox'), value TEXT NOT NULL)""")
+
+
+def inference_settings(con):
+    migrate(con)
+    row=con.execute("SELECT value FROM chatterbox_inference WHERE id=1").fetchone()
+    return InferenceSettings.model_validate(json.loads(row[0]) if row else INFERENCE_DEFAULT).model_dump()
+
+@router.get("/workers/chatterbox/inference")
+def get_inference():
+    with vc.db() as con:
+        return {"ok":True,**inference_settings(con)}
+
+@router.put("/workers/chatterbox/inference")
+def save_inference(payload: InferenceSettings):
+    with vc.db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        migrate(con)
+        con.execute("INSERT OR REPLACE INTO chatterbox_inference VALUES(1,?)",(json.dumps(payload.model_dump()),))
+        return {"ok":True,**payload.model_dump()}
 
 
 def cb_journal(con):
@@ -89,7 +115,7 @@ def public(con):
     keys = secrets()
     return {"ok": True, "selected_config": worker, "active_engine": worker,
             "workers": ["omnivoice", "chatterbox"],
-            "chatterbox": {**config, "saved": bool(row),
+            "chatterbox": {**config, "inference":inference_settings(con), "saved": bool(row),
                            "salad_api_key_configured": bool(keys.get("salad_api_key")),
                            "api_token_configured": bool(keys.get("api_token")),
                            "production_ready": bool(config["endpoint_url"] and config["organization"] and config["project"] and config["group"] and keys.get("salad_api_key") and keys.get("api_token"))}}

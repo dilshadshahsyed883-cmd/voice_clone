@@ -560,19 +560,21 @@ def _chatterbox_chunks(text, limit=350):
     return chunks
 
 
-def _chatterbox_batch_size(endpoint, headers):
-    # Only explicit versioned capability activates the new endpoint.
-    # Existing Turbo and Flash images remain single-chunk compatible.
+def _chatterbox_capabilities(endpoint, headers):
     try:
         response=requests.get(endpoint+"/readyz",headers=headers,timeout=(5,10),allow_redirects=False)
-        if response.status_code!=200: return 1
-        data=response.json()
-        size=data.get("batch_size")
-        if data.get("engine")=="chatterbox" and data.get("variant")=="flash" and data.get("ready") is True and type(data.get("batch_api")) is int and data["batch_api"]==1 and type(size) is int and size in (2,4,8):
-            return size
+        if response.status_code==200:
+            data=response.json()
+            if isinstance(data,dict) and data.get("engine")=="chatterbox" and data.get("variant")=="flash" and data.get("ready") is True:
+                return data
     except (requests.RequestException,ValueError,AttributeError):
         pass
-    return 1
+    return {}
+
+def _chatterbox_batch_size(endpoint,headers):
+    data=_chatterbox_capabilities(endpoint,headers)
+    size=data.get("batch_size")
+    return size if data.get("batch_api")==1 and type(size) is int and size in (2,4,8) else 1
 
 
 def _chatterbox_audio(binding, job, sample):
@@ -581,12 +583,20 @@ def _chatterbox_audio(binding, job, sample):
     parts=[]
     total=0
     chunks=_chatterbox_chunks(job["text"])
-    batch_size=_chatterbox_batch_size(endpoint,headers)
+    settings=json.loads(job.get("settings_json") or "{}")
+    caps=_chatterbox_capabilities(endpoint,headers) if "flash_backend" in settings or settings.get("flash_benchmark") else {}
+    runtime=caps.get("inference_api")==1
+    backend=settings.get("flash_backend","torch") if runtime else caps.get("backend")
+    batch_size=settings.get("flash_batch_size",2) if runtime else _chatterbox_batch_size(endpoint,headers)
+    if settings.get("flash_benchmark") and not runtime:
+        raise PermanentWorkerError("Benchmark requires the runtime-settings Flash image")
+    started=time.monotonic(); metrics=[]
     for offset in range(0,len(chunks),batch_size):
         group=chunks[offset:offset+batch_size]
         batched=len(group)>1
         payload={"language":"en","mode":"clone","ref_audio_b64":encoded,"speed":float(job.get("speed") or 1)}
         payload.update({"texts":group} if batched else {"text":group[0]})
+        if runtime: payload["backend"]=backend
         # Submission is not idempotent; ambiguous network outcomes must not replay.
         response=requests.post(endpoint+("/v1/batches" if batched else "/v1/jobs"),json=payload,headers=headers,timeout=(5,30),allow_redirects=False)
         if response.status_code not in (200,202):
@@ -601,6 +611,8 @@ def _chatterbox_audio(binding, job, sample):
                 raise PermanentWorkerError(f"Chatterbox status HTTP {result.status_code}")
             state=result.json().get("state")
             if state=="completed":
+                metric=result.json().get("metrics")
+                if isinstance(metric,dict): metrics.append(metric)
                 audio=requests.get(endpoint+"/v1/jobs/"+remote+"/audio",headers=headers,timeout=(5,90),allow_redirects=False)
                 if audio.status_code!=200: raise PermanentWorkerError(f"Chatterbox audio HTTP {audio.status_code}")
                 blob=audio.content
@@ -611,7 +623,15 @@ def _chatterbox_audio(binding, job, sample):
             if state not in ("queued","running"): raise PermanentWorkerError("Chatterbox generation failed")
             time.sleep(2)
         else: raise PermanentWorkerError("Chatterbox chunk timed out; inspect worker before retry")
-    return _merge_omnivoice_wavs(parts),"wav"
+    merged=_merge_omnivoice_wavs(parts)
+    elapsed=time.monotonic()-started
+    with wave.open(io.BytesIO(merged),"rb") as wav:
+        duration=wav.getnframes()/wav.getframerate()
+    report={"backend":backend or "legacy/unknown","batch_size":batch_size,"audio_s":round(duration,3),"elapsed_s":round(elapsed,3),"speed_x":round(duration/max(elapsed,1e-6),3),"chunks":len(chunks)}
+    if metrics:
+        report.update(inference_s=round(sum(float(m.get("inference_s",0)) for m in metrics),3),peak_vram_mib=max(float(m.get("peak_vram_mib",0)) for m in metrics))
+    job["flash_report"]=report
+    return merged,"wav"
 
 
 def process_one():
@@ -684,6 +704,10 @@ def process_one():
                 "delivery_retries=0,delivery_next_retry=0 WHERE job_id=?",
                 (utc_now(), final.name, delivery, job_id)
             )
+            if engine=="chatterbox" and job.get("flash_report"):
+                settings=json.loads(job.get("settings_json") or "{}")
+                settings["flash_report"]=job["flash_report"]
+                con.execute("UPDATE jobs SET settings_json=? WHERE job_id=?",(json.dumps(settings),job_id))
             if engine=="omnivoice": lifecycle_completed(con)
         return True
     except TransientWorkerError as exc:

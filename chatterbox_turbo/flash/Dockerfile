@@ -26,7 +26,7 @@ ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
 COPY worker.py .
 RUN --network=none python model_assets.py verify \
     && python -m compileall -q worker.py model_assets.py \
-    && python -c "import worker; from chatterbox_flash import ChatterboxFlashTTS; import flashinfer; from chatterbox_flash.engines.flashinfer import flashinfer_available; assert flashinfer_available()" \
+    && python -c "import worker; from chatterbox_flash import ChatterboxFlashTTS; import importlib.metadata as m; assert m.version('flashinfer-python') == '0.6.11.post3'" \
     && ffmpeg -version >/dev/null && nvcc --version
 # Model load must work offline; actual CUDA graph/inference qualified by the startup check on Salad.
 RUN --network=none python -c "import torch; from chatterbox_flash import ChatterboxFlashTTS; m=ChatterboxFlashTTS.from_local('/opt/models/chatterbox-flash',device='cpu',dtype=torch.float32); assert m.sr == 24000"

@@ -241,3 +241,34 @@ class FlashBatchDispatchTests(unittest.TestCase):
                         self.assertTrue(all(call.kwargs["json"][k]==v for k,v in payload.items()))
                     with wave.open(io.BytesIO(result),"rb") as a:
                         self.assertEqual(a.getnframes(),2400*len(expected))
+
+
+class RuntimeInferenceSettingsTests(unittest.TestCase):
+    def test_save_persists_without_touching_worker_credentials(self):
+        import worker_registry as wr
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            with patch.object(wr.vc,"ROOT",root),patch.object(wr.vc,"DB_PATH",root/"test.db"):
+                self.assertEqual(wr.get_inference()["batch_size"],2)
+                wr.save_inference(wr.InferenceSettings(backend="flashinfer",batch_size=4))
+                self.assertEqual(wr.get_workers()["chatterbox"]["inference"],{"backend":"flashinfer","batch_size":4})
+                self.assertFalse(wr.secret_path().exists())
+    def test_runtime_backend_and_size_snapshot(self):
+        import voice_clone_dispatcher as d
+        from unittest.mock import Mock
+        import io,wave
+        buf=io.BytesIO()
+        with wave.open(buf,"wb") as a:
+            a.setnchannels(1);a.setsampwidth(2);a.setframerate(24000);a.writeframes(b"\x01\x00"*2400)
+        ready=Mock(status_code=200);ready.json.return_value={"engine":"chatterbox","variant":"flash","ready":True,"inference_api":1}
+        status=Mock(status_code=200);status.json.return_value={"state":"completed","metrics":{"inference_s":0.1,"peak_vram_mib":500}}
+        audio=Mock(status_code=200,content=buf.getvalue())
+        posted=Mock(status_code=202);posted.json.return_value={"job_id":"a"*32}
+        with tempfile.TemporaryDirectory() as td:
+            ref=Path(td)/"ref.wav";ref.write_bytes(b"test")
+            job={"text":"test","settings_json":json.dumps({"flash_backend":"flashinfer","flash_batch_size":4})}
+            with patch.object(d,"_chatterbox_chunks",return_value=["one","two","three","four"]),patch.object(d.requests,"post",return_value=posted) as post,patch.object(d.requests,"get",side_effect=[ready,status,audio]):
+                d._chatterbox_audio(("https://worker",{}),job,ref)
+                self.assertEqual(post.call_args.kwargs["json"]["backend"],"flashinfer")
+                self.assertEqual(len(post.call_args.kwargs["json"]["texts"]),4)
+                self.assertEqual(job["flash_report"]["peak_vram_mib"],500)

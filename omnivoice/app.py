@@ -1,5 +1,6 @@
 """Standalone private OmniVoice control plane; no other TTS engines exposed."""
 import os
+from typing import Literal
 import re
 import hashlib
 import time
@@ -168,7 +169,11 @@ def omni_payload(payload):
         raise HTTPException(400,"Chatterbox Turbo supports English only")
     if language not in vc.OMNIVOICE_LANGUAGES:
         raise HTTPException(400, "Select a supported OmniVoice language")
-    return payload.model_copy(update={"engine":engine, "preset":"narration", "drive_folder":"", "language":language, "settings":{} if engine=="chatterbox" else payload.settings})
+    settings=payload.settings
+    if engine=="chatterbox":
+        with vc.db() as con:
+            settings={"flash_"+k:v for k,v in worker_registry.inference_settings(con).items()}
+    return payload.model_copy(update={"engine":engine, "preset":"narration", "drive_folder":"", "language":language, "settings":settings})
 
 @app.post("/tts/api/clone/generate")
 def generate(payload: vc.CloneGenerateRequest):
@@ -177,6 +182,30 @@ def generate(payload: vc.CloneGenerateRequest):
 @app.post("/tts/api/clone/batch")
 def batch(payload: vc.CloneBatchRequest):
     return vc.queue_clone_batch(omni_payload(payload))
+
+class FlashBenchmark(BaseModel):
+    profile_id: str = Field(min_length=8,max_length=64)
+    text: str = Field(min_length=1,max_length=4000)
+    speed: float = Field(default=1.0,ge=0.7,le=1.3)
+    backend: Literal["torch","flashinfer"] = "torch"
+
+@app.post("/tts/api/clone/workers/chatterbox/benchmark")
+def flash_benchmark(payload: FlashBenchmark):
+    if worker_registry.active_engine()!="chatterbox":
+        raise HTTPException(409,"Select Chatterbox first")
+    import uuid
+    # Explicit benchmark jobs go through the same authenticated, owner-scoped
+    # production queue, rather than bypassing lifecycle or GPU exclusivity.
+    ids=[]
+    tag=uuid.uuid4().hex[:8]
+    for size in (1,2,4):
+        try:
+            item=vc.queue_clone(vc.CloneGenerateRequest(profile_id=payload.profile_id,text=payload.text,language="en",engine="chatterbox",speed=payload.speed,title=f"Flash benchmark {tag} {payload.backend} B{size}",settings={"flash_backend":payload.backend,"flash_batch_size":size,"flash_benchmark":True}))
+            ids.append(item["job"]["job_id"])
+        except HTTPException as exc:
+            if not ids: raise
+            return {"ok":True,"job_ids":ids,"warning":"Partial benchmark queued: "+str(exc.detail)}
+    return {"ok":True,"job_ids":ids}
 
 @app.post("/tts/api/clone/jobs/{job_id}/{action}")
 def queue_action(job_id: str, action: str):

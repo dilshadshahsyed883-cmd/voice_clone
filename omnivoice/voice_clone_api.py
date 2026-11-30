@@ -680,7 +680,7 @@ def _sanitize_settings(engine: str, raw: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise HTTPException(400, "GPU settings must be an object")
     if engine == "chatterbox":
-        allowed = {"exaggeration", "cfg_weight", "temperature", "seed", "min_p", "top_p", "repetition_penalty"}
+        allowed = {"exaggeration", "cfg_weight", "temperature", "seed", "min_p", "top_p", "repetition_penalty","flash_backend","flash_batch_size","flash_benchmark"}
         defaults = {"exaggeration": 0.5, "cfg_weight": 0.5, "temperature": 0.8, "seed": 0, "min_p": 0.05, "top_p": 1.0, "repetition_penalty": 1.2}
     elif engine == "omnivoice":
         allowed = {"num_step"}
@@ -700,6 +700,12 @@ def _sanitize_settings(engine: str, raw: dict[str, Any]) -> dict[str, Any]:
         out["top_p"] = min(1.0, max(0.0, float(out["top_p"])))
         out["repetition_penalty"] = min(2.0, max(1.0, float(out["repetition_penalty"])))
         out["seed"] = int(out["seed"])
+        if "flash_backend" in out and out["flash_backend"] not in ("torch","flashinfer"):
+            raise HTTPException(400,"Unsupported Flash backend")
+        if "flash_batch_size" in out and (type(out["flash_batch_size"]) is not int or out["flash_batch_size"] not in (1,2,4,8)):
+            raise HTTPException(400,"Unsupported Flash batch size")
+        if "flash_benchmark" in out and type(out["flash_benchmark"]) is not bool:
+            raise HTTPException(400,"Invalid benchmark flag")
     elif engine == "omnivoice":
         out["num_step"] = min(64, max(8, int(out["num_step"])))
     else:
