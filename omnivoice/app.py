@@ -22,6 +22,7 @@ for key, default in {
     os.environ.setdefault(key, default)
 import voice_clone_api as vc
 import groq_local as groq
+import worker_registry
 from voice_tenant import set_identity, reset_identity
 
 @asynccontextmanager
@@ -33,12 +34,14 @@ async def lifespan(app):
     vc.init_storage()
     groq.migrate()
     with vc.db() as con:
+        worker_registry.migrate(con)
         con.execute('CREATE TABLE IF NOT EXISTS omni_web_sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL)')
         con.execute('CREATE TABLE IF NOT EXISTS omni_login_limit (id INTEGER PRIMARY KEY CHECK(id=1), failures INTEGER NOT NULL, window_start INTEGER NOT NULL)')
         con.execute('DELETE FROM omni_web_sessions WHERE expires_at<=?', (int(time.time()),))
     yield
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(worker_registry.router)
 
 COOKIE = "__Host-omnivoice_session"
 SESSION_SECONDS = 12 * 3600
