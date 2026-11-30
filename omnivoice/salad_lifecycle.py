@@ -80,8 +80,10 @@ def status():
     return {"ok":True,"configured":configured,"state":r.get("state","unknown"),"detail":r.get("detail",""),"manual_start":True,"auto_stop":cfg["exclusive"],"image_version":next((v for k,v in APPROVED_IMAGES.items() if cfg["image"].split("@")[-1]==k.split("@")[-1]),"Previously pinned image" if cfg["image"] else ""),"settings":cfg,"progress":r.get("progress"),"idle_remaining":max(0,60-int(time.time()-r["idle_since"])) if r.get("idle_since") else None,"reallocations":r.get("attempts",0)}
 
 def manual_start():
+    from worker_registry import require_peer_stopped
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
+        require_peer_stopped(con, "omnivoice")
         cfg=settings(con)
         path,image,headers=binding(cfg)
         r=record(con)

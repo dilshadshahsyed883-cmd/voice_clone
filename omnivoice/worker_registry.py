@@ -77,6 +77,51 @@ def public(con):
                            "production_ready": False}}
 
 
+def require_peer_stopped(con, engine):
+    """Check under BEGIN IMMEDIATE before journaling any managed start."""
+    from salad_lifecycle import settings, group_path, record, binding, verified_group, get
+    view = public(con)
+    if view["selected_config"] != engine:
+        raise ValueError("Select this worker in GPU Config before starting")
+    if engine == "chatterbox":
+        omni = settings(con)
+        if not group_path(omni):
+            raise ValueError("Verify the OmniVoice group first")
+        pending = record(con)
+        if pending.get("intent") or pending.get("uncertain"):
+            raise ValueError("OmniVoice operation has not been reconciled")
+        if con.execute("SELECT 1 FROM jobs WHERE engine='omnivoice' AND status IN ('waiting_worker','processing') LIMIT 1").fetchone():
+            raise ValueError("Finish OmniVoice jobs before starting Chatterbox")
+        path, image, headers = binding(omni)
+        if verified_group(path, image, headers) != "stopped":
+            raise ValueError("OmniVoice must be confirmed stopped first")
+        return
+    if engine != "omnivoice":
+        raise ValueError("Unknown worker")
+    cb = view["chatterbox"]
+    if not cb["saved"] or not any(cb.get(k) for k in ("endpoint_url", "organization", "project", "group")):
+        return
+    require_chatterbox_stopped(cb, secrets())
+
+
+def require_chatterbox_stopped(cb, keys):
+    from salad_lifecycle import get
+    names = [cb.get(k, "") for k in ("organization", "project", "group")]
+    if not all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", n) for n in names) or not keys.get("salad_api_key") or not cb.get("endpoint_url"):
+        raise ValueError("Complete Chatterbox configuration before starting another worker")
+    path = "/organizations/{}/projects/{}/containers/{}".format(*names)
+    group = get(path, {"Salad-Api-Key": keys["salad_api_key"], "Accept": "application/json", "Cache-Control": "no-cache"})
+    network = group.get("networking") or {}
+    dns = str(network.get("dns") or "").rstrip("/")
+    if dns and not dns.startswith("https://"):
+        dns = "https://" + dns
+    if (type(group.get("replicas")) is not int or group["replicas"] != 1
+            or group.get("autostart_policy") is not False or group.get("pending_change")
+            or network.get("auth") is not True or dns != cb["endpoint_url"]
+            or (group.get("current_state") or {}).get("status") != "stopped"):
+        raise ValueError("Chatterbox must be a verified, authenticated, stopped group with autostart disabled")
+
+
 @router.get("/workers")
 def get_workers():
     with vc.db() as con:

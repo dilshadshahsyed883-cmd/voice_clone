@@ -37,3 +37,32 @@ class WorkerRegistryTests(unittest.TestCase):
                 with self.assertRaises(HTTPException):
                     wr.save_chatterbox(wr.ChatterboxConfig(**{**data, "group":"omni"}))
                 self.assertEqual(wr.get_workers()["chatterbox"]["group"], "cb")
+
+
+class SingleWorkerGuardTests(unittest.TestCase):
+    def test_omni_start_requires_stopped_peer_and_selection(self):
+        import worker_registry as wr
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(wr.vc, "ROOT", root), patch.object(wr.vc, "DB_PATH", root / "guard.db"):
+                with wr.vc.db() as con:
+                    wr.migrate(con)
+                    wr.require_peer_stopped(con, "omnivoice")
+                    con.execute("UPDATE voice_worker_view SET worker='chatterbox' WHERE id=1")
+                    with self.assertRaises(ValueError):
+                        wr.require_peer_stopped(con, "omnivoice")
+                    con.execute("UPDATE voice_worker_view SET worker='omnivoice' WHERE id=1")
+                    cb = {"endpoint_url":"https://cb.salad.cloud","organization":"org","project":"proj","group":"cb"}
+                    con.execute("INSERT INTO voice_worker_staged VALUES('chatterbox',?)", (json.dumps(cb),))
+                    with self.assertRaises(ValueError):
+                        wr.require_peer_stopped(con, "omnivoice")
+                    group = {"replicas":1,"autostart_policy":False,"networking":{"dns":"cb.salad.cloud","auth":True},"current_state":{"status":"running"}}
+                    with patch.object(wr, "secrets", return_value={"salad_api_key":"test"}), patch("salad_lifecycle.get", return_value=group):
+                        with self.assertRaises(ValueError):
+                            wr.require_peer_stopped(con, "omnivoice")
+                        group["current_state"]["status"] = "stopped"
+                        wr.require_peer_stopped(con, "omnivoice")
+                        group["autostart_policy"] = True
+                        with self.assertRaises(ValueError):
+                            wr.require_peer_stopped(con, "omnivoice")
