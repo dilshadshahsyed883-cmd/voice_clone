@@ -63,6 +63,7 @@ def cb_journal(con):
 
 
 def cb_save_journal(con, value):
+    con.execute("CREATE TABLE IF NOT EXISTS chatterbox_qualification (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)")
     con.execute("INSERT OR REPLACE INTO chatterbox_qualification VALUES(1,?)", (json.dumps(value),))
 
 
