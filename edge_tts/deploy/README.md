@@ -40,3 +40,6 @@ For an unchanged requirements.txt and identical isolated system Python version, 
 ## Registered-mode SaaS release hold
 
 The existing helper and environment validator are anonymous-mode tools. They are not approved for registered schema 7 cutover. See ../SECURITY_RELEASE_AUDIT.md for Phase 07 remediation and mandatory Phase 08 gates. Do not enable the registered mode on the live data root using the current helper.
+
+## CI-gated runtime reuse
+The terminal stage verifies a successful exact-main SHA push of edge-tts-source-tests.yml before creating a candidate. The full regression suite runs once in CI, not on the VPS. Runtime dependencies are cached immutably under /srv/edge-tts-web/runtimes by requirements and host Python identity; do not remove any runtime referenced by a retained release. Existing queue drain, database checks, backup, mode approval, health and rollback gates remain mandatory. Groq encryption keys are included in the private backup. The earlier per-release copying procedure is superseded for new releases.
