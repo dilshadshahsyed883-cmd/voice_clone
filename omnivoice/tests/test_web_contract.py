@@ -180,6 +180,19 @@ class WebContract(unittest.TestCase):
                     self.assertEqual(client.post("/tts/api/clone/jobs/bulk-delete",headers=headers,json={"ids":["CLJ-GROQ000000"]}).status_code,200)
                     self.assertFalse((web.vc.AUDIO_DIR/"test.wav").exists())
                     self.assertEqual(client.delete("/tts/api/clone/groq",headers=headers).status_code,200)
+                    lifecycle={"organization":"org","project":"project","group":"omni","image":image,"exclusive":True,"threshold":20,"timer":60}
+                    group.json.return_value["current_state"]["status"]="stopped"
+                    group.json.return_value["networking"]={"dns":"wrong.salad.cloud","auth":True}
+                    with patch("salad_lifecycle.effective_omnivoice_config",return_value={"endpoint_url":"https://example.salad.cloud"}),patch("salad_lifecycle._read_secret",return_value="test"),patch("salad_lifecycle.requests.get",return_value=group),patch("salad_lifecycle.requests.post") as mutations:
+                        self.assertEqual(client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json=lifecycle).status_code,409)
+                        group.json.return_value["networking"]["dns"]="example.salad.cloud"
+                        saved=client.post("/tts/api/clone/gpu-lifecycle/config",headers=headers,json=lifecycle)
+                        self.assertEqual(saved.status_code,200,saved.text)
+                        self.assertEqual(saved.json()["settings"]["threshold"],20)
+                        self.assertEqual(saved.json()["settings"]["timer"],60)
+                        self.assertEqual(saved.json()["state"],"stopped")
+                        self.assertEqual(client.get("/tts/api/clone/gpu-lifecycle").json()["settings"]["group"],"omni")
+                        self.assertEqual(mutations.call_count,0)
                     self.assertEqual(client.post("/logout", headers=headers).status_code, 200)
                     self.assertEqual(client.get("/tts/api/clone/profiles").status_code, 401)
                     for _ in range(web.MAX_FAILURES):
