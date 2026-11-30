@@ -1,7 +1,6 @@
 """Durable worker configuration staging; never starts or routes a GPU."""
 import json
 import re
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException

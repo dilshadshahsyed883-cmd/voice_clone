@@ -112,7 +112,6 @@ dialogAction('disconnect','connection',async()=>{if(!confirm('Disconnect the Omn
 action('logout',async()=>{const r=await fetch('/logout',{method:'POST',headers:{'X-Omni-Request':'1'}});if(!r.ok&&r.status!==401)throw Error('Sign-out failed');location.replace('/login')});action('refresh',jobs);action('refresh-voices',profiles);action('refresh-gpu',()=>gpu(true));
 setInterval(()=>{if(!document.hidden){if(!$('production').hidden)jobs().catch(()=>{});if(!$('gpu-config').hidden)gpu(false).catch(()=>{})}},10000);
 
-let workerViewLoaded=false;
 function renderWorkerView(j, fill=false){
   $('worker-choice').value=j.selected_config;
   $('omni-worker-config').hidden=j.selected_config!=='omnivoice';
@@ -120,7 +119,6 @@ function renderWorkerView(j, fill=false){
   const c=j.chatterbox;
   if(fill){for(const [id,key] of Object.entries({'cb-endpoint':'endpoint_url','cb-org':'organization','cb-project':'project','cb-group':'group','cb-threshold':'threshold','cb-timer':'timer'}))$(id).value=c[key];$('cb-exclusive').checked=c.exclusive;}
   $('cb-status').textContent=(c.saved?'Configuration saved':'Not configured')+' · Salad key '+(c.salad_api_key_configured?'saved':'missing')+' · API token '+(c.api_token_configured?'saved':'missing')+' · Production not enabled';
-  workerViewLoaded=true;
 }
 async function loadWorkerView(){renderWorkerView(await api('/workers'),true)}
 $('worker-choice').onchange=async()=>{const el=$('worker-choice');el.disabled=true;try{renderWorkerView(await api('/workers/selection','POST',{worker:el.value}),true)}catch(e){message(e.message,true);await loadWorkerView().catch(()=>{})}finally{el.disabled=false}};

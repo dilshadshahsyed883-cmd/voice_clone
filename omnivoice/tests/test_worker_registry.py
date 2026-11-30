@@ -1,17 +1,16 @@
 import json
 import os
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
-import worker_registry as wr
 
 
 class WorkerRegistryTests(unittest.TestCase):
     def test_persistent_selection_and_isolated_credentials(self):
+        import worker_registry as wr
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             root.mkdir(exist_ok=True)
