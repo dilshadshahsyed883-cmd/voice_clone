@@ -50,9 +50,9 @@
   function voiceById(id){return state.voices.find(v=>v.id===id);}
   function updateEditor(){
     const count=Array.from($("script").value).length;
-    $("count").textContent=count.toLocaleString()+" / 20,000";
+    $("count").textContent=count.toLocaleString()+" / 60,000";
     const needsVoice=state.catalogReady&&state.prefsReady&&!voiceById(state.voice)&&!state.submitting;
-    $("generate").disabled=state.submitting||!state.catalogReady||!state.prefsReady||(!needsVoice&&(!$("script").value.trim()||count>20000));
+    $("generate").disabled=state.submitting||!state.catalogReady||!state.prefsReady||(!needsVoice&&(!$("script").value.trim()||count>60000));
     $("generate").classList.toggle("needs-voice",needsVoice);
     $("generate").setAttribute("aria-label",needsVoice?"Generate — select a voice first":"Generate");
     $("generate").textContent=state.submitting?"Submitting…":"✧ Generate";
@@ -321,7 +321,7 @@
     if(state.submitting||!state.catalogReady||!state.prefsReady||$("generate").disabled)return;
     if(!voiceById(state.voice)){switchTab("settings");openVoicePicker(true);return;}
     const script=$("script").value, voice_id=state.voice;
-    if(!script.trim()||Array.from(script).length>20000)return;
+    if(!script.trim()||Array.from(script).length>60000)return;
     const controls={...state.controls};
     if(!pendingSubmission||pendingSubmission.script!==script||pendingSubmission.voice_id!==voice_id||Object.keys(controls).some(k=>pendingSubmission[k]!==controls[k]))pendingSubmission={script,voice_id,...controls,request_id:crypto.randomUUID()};
     state.submitting=true;updateEditor();
@@ -377,7 +377,7 @@
   function addBatchScript(value=""){
     const list=$("batch-scripts");if(list.children.length>=10)return;
     const row=document.createElement("div");row.className="batch-script";
-    const input=document.createElement("textarea");input.maxLength=20000;input.rows=4;input.required=true;input.placeholder="Narration script";input.setAttribute("aria-label","Batch narration script");input.value=value;
+    const input=document.createElement("textarea");input.maxLength=60000;input.rows=4;input.required=true;input.placeholder="Narration script";input.setAttribute("aria-label","Batch narration script");input.value=value;
     const remove=document.createElement("button");remove.type="button";remove.textContent="Remove";remove.onclick=()=>{if(!batchBusy&&list.children.length>1){row.remove();$("batch-add").disabled=false}};
     row.append(input,remove);list.append(row);$("batch-add").disabled=list.children.length>=10;
   }
@@ -395,7 +395,7 @@
     e.preventDefault();if(batchBusy||state.submitting||!entitlement?.batch_generation)return;
     if(!voiceById(state.voice)){toast("Choose a voice first.");return}
     const fields=[...$("batch-scripts").querySelectorAll("textarea")],scripts=fields.map(x=>x.value.trim());
-    if(!scripts.length||scripts.length>10||scripts.some(x=>!x||Array.from(x).length>20000)){$("batch-message").textContent="Enter 1–10 valid scripts.";return}
+    if(!scripts.length||scripts.length>10||scripts.some(x=>!x||Array.from(x).length>60000)){$("batch-message").textContent="Enter 1–10 valid scripts.";return}
     const controls={...state.controls},key=JSON.stringify([scripts,state.voice,controls]);
     if(!batchPending||batchPending.key!==key)batchPending={key,items:scripts.map(script=>({script,voice_id:state.voice,...controls,request_id:crypto.randomUUID()}))};
     batchBusy=true;state.submitting=true;updateEditor();$("batch-submit").disabled=true;$("batch-add").disabled=true;fields.forEach(f=>f.disabled=true);

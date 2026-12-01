@@ -83,7 +83,7 @@ server {
     access_log off;
     add_header X-Content-Type-Options nosniff always;
     add_header Strict-Transport-Security "max-age=31536000" always;
-    client_max_body_size 256k;
+    client_max_body_size 8m;
     proxy_read_timeout 260s;
     location / {
         proxy_pass http://127.0.0.1:$PORT;

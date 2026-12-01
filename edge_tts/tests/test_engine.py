@@ -23,9 +23,9 @@ def merge(parts, target):
 
 class EngineTests(unittest.IsolatedAsyncioTestCase):
     def test_split_and_limit(self):
-        text = "Hello. " * 3000
-        with self.assertRaises(ValueError):
-            validate_script(text)
+        self.assertEqual(len(validate_script("x" * 60000)), 60000)
+        with self.assertRaisesRegex(ValueError, "60,000"):
+            validate_script("x" * 60001)
         chunks = split_script("Alpha. " * 400, 800)
         self.assertTrue(all(len(c) <= 800 for c in chunks))
         self.assertEqual(" ".join(chunks), ("Alpha. " * 400).strip())

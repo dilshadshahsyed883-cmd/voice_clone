@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field, UUID4
 from .catalog import VoiceCatalog
-from .core import validate_script, split_script, MAX_CHUNK, PRODUCTION_CHUNK, PRODUCTION_STREAMS
+from .core import validate_script, split_script, MAX_CHUNK, PRODUCTION_CHUNK, PRODUCTION_STREAMS, MAX_SCRIPT
 from .engine import render_job, generate_preview, verify_mp3, RenderStopped, work_signature
 from .store import Store, Missing, Conflict, Capacity
 from .sessions import Sessions, COOKIE_NAME, SESSION_AGE
@@ -22,6 +22,8 @@ from .groq_byok import Groq
 LOG=logging.getLogger("edge_tts")
 WEB=Path(__file__).parent/"web"
 MAX_BODY=256*1024
+MAX_JOB_BODY=1024*1024
+MAX_BATCH_BODY=8*1024*1024
 DATA_LIMIT=8*1024**3
 JOB_RESERVE=128*1024**2
 CHUNK_BYTES=4*1024**2
@@ -39,7 +41,7 @@ class VoiceControls(Strict):
 class GroqKey(Strict):
     key:str=Field(min_length=24,max_length=204)
 class JobIn(VoiceControls):
-    script:str=Field(min_length=1,max_length=20000)
+    script:str=Field(min_length=1,max_length=MAX_SCRIPT)
     voice_id:str=Field(min_length=1,max_length=100)
     request_id:UUID4
 class BatchIn(Strict):
@@ -295,7 +297,10 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
             if request.headers.get("sec-fetch-site")=="cross-site":
                 return JSONResponse({"detail":"Cross-site mutation denied"},403)
             length=request.headers.get("content-length")
-            if request.headers.get("transfer-encoding") or (length is not None and (not length.isdecimal() or int(length)>MAX_BODY)):
+            body_limit=MAX_BODY
+            if method=="POST" and request.url.path=="/api/jobs": body_limit=MAX_JOB_BODY
+            elif method=="POST" and request.url.path=="/api/jobs/batch" and account_mode: body_limit=MAX_BATCH_BODY
+            if request.headers.get("transfer-encoding") or (length is not None and (not length.isdecimal() or int(length)>body_limit)):
                 return JSONResponse({"detail":"Request too large"},413)
             if length and int(length)>0 and request.headers.get("content-type","").split(";")[0].lower()!="application/json":
                 return JSONResponse({"detail":"JSON required"},415)

@@ -41,7 +41,15 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/voices").json()["voices"][0]["language"],"Urdu")
         self.assertEqual(self.client.put("/api/preferences",json={},headers={"Origin":"https://wrong.example"}).status_code,403)
         self.assertEqual(self.client.put("/api/preferences",json={},headers={"Host":"edge.scenebuilder.online"}).status_code,403)
-        self.assertEqual(self.client.post("/api/jobs",content="x"*262145,headers={"Content-Type":"application/json"}).status_code,413)
+        self.assertEqual(self.client.post("/api/jobs",content="x"*1048577,headers={"Content-Type":"application/json"}).status_code,413)
+        self.assertEqual(self.client.put("/api/preferences",content="x"*262145,headers={"Content-Type":"application/json"}).status_code,413)
+    def test_script_limit(self):
+        _, jid=self.submit("x"*60000)
+        self.assertEqual(len(self.client.get("/api/jobs/"+jid).json()["script"]),60000)
+        body={"script":"x"*60001,"voice_id":"ur-PK-UzmaNeural","request_id":str(uuid.uuid4())}
+        self.assertEqual(self.client.post("/api/jobs",json=body).status_code,422)
+        self.assertIn('maxlength="60000"',self.client.get("/").text)
+
     def test_voice_controls_collapsed_markup(self):
         html=self.client.get("/").text
         start=html.index('<details class="voice-controls-dropdown">')

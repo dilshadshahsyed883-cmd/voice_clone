@@ -3,7 +3,7 @@
 Approved UI concept; implementation pending. This directory is the dedicated scope for the Edge TTS web application within voice_clone, not a GPU model runtime.
 
 ## UI
-- One workspace: Edge TTS, large script editor, character count, Generate (proposed limit 20,000 characters).
+- One workspace: Edge TTS, large script editor, character count, Generate (limit 60,000 characters per generation).
 - Right-side Settings and History tabs. No separate queue dashboard.
 - Voice selection modal: search, two-column scrollable catalog, gender/language/country filters (All by default), favorites toggle, reset, sample playback, copy native voice ID, click to select and close.
 - Fetch all supported voices dynamically from Edge TTS; no English-only restriction or hardcoded voice count. Persist voice selection, filters and favorites.

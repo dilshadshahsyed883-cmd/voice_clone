@@ -56,11 +56,11 @@ def split_script(text: str, limit: int = MAX_CHUNK) -> list[str]:
 
 
 
-MAX_SCRIPT = 20_000
+MAX_SCRIPT = 60_000
 
 def validate_script(text: str) -> str:
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Enter narration text first")
     if len(text) > MAX_SCRIPT:
-        raise ValueError("Script exceeds 20,000 characters")
+        raise ValueError(f"Script exceeds {MAX_SCRIPT:,} characters")
     return text.strip()
