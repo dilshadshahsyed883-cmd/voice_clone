@@ -152,9 +152,9 @@ def install(app,get_accounts,web):
         if not nonce:
             raise HTTPException(401,"Refresh the page and try Google Sign-In again")
         try:
-            from google.auth.transport.requests import Request as GoogleRequest
+            from google.auth.transport import requests as google_requests
             from google.oauth2 import id_token
-            claims=id_token.verify_oauth2_token(body.credential,GoogleRequest(),client_id)
+            claims=id_token.verify_oauth2_token(body.credential,google_requests.Request(),client_id)
         except Exception as exc:
             import logging
             logging.getLogger("edge_tts.google").warning("Google ID token verification failed: %s",type(exc).__name__)
