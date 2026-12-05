@@ -26,7 +26,7 @@ EDGE_TTS_GOOGLE_CLIENT_ID=YOUR_WEB_CLIENT_ID.apps.googleusercontent.com
 
 Keep the value in the server's root-owned environment file. The Client ID is public configuration, but the server must still verify every ID token against that exact audience. The app uses a short-lived, one-time nonce cookie and verifies Google's signature, issuer, audience, expiry, nonce and verified-email claim before creating a session.
 
-After changing the private environment, use the approved guarded Edge release/restart procedure. Do not edit the live service or deploy from this source branch directly.
+This branch is a source candidate only. The current registered-mode production cutover is held by the separate Phase 08 security/release gates; do not deploy or enable registered mode from this branch. Once that release hold is cleared, the guarded environment validator accepts this optional Client ID. Never edit the live service directly.
 
 ## OAuth consent and publishing
 
