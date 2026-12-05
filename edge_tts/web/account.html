@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Edge TTS — Account</title><link rel="stylesheet" href="/static/style.css?v=user-ui-5"><link rel="stylesheet" href="/static/workspace.css?v=5"><script defer src="/static/account.js?v=admin-6"></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Edge TTS — Account</title><link rel="stylesheet" href="/static/style.css?v=user-ui-5"><link rel="stylesheet" href="/static/workspace.css?v=5"><script src="https://accounts.google.com/gsi/client" defer></script><script defer src="/static/account.js?v=google-1"></script></head>
 <body class="account-page"><header class="top"><a class="brand" href="/">≋ Edge TTS</a><span class="top-spacer"></span><span id="header-plan" class="muted" hidden></span><button id="account-theme" class="icon-btn" type="button" aria-label="Toggle color theme">☾</button></header>
 <div id="account-layout" class="account-layout">
 <nav id="workspace-navigation" class="navigation" aria-label="Workspace" hidden>
@@ -47,5 +47,7 @@
 <div id="token-row" hidden><label for="token">One-time code from email</label><input id="token" maxlength="43" autocomplete="one-time-code"></div>
 <button type="submit" class="primary" id="submit">Sign in</button>
 <button type="button" id="request" hidden>Send another code</button>
-</form></section>
+</form>
+<div id="google-auth" class="workspace-panel" hidden><p class="muted auth-divider">Or continue with</p><div id="google-signin"></div></div>
+</section>
 <p id="message" role="status" aria-live="polite"></p></main></div></body></html>

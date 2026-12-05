@@ -18,8 +18,9 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(env.validate(base),"anonymous")
         with self.assertRaises(SystemExit):env.validate({**base,"EDGE_TTS_ACCOUNT_MODE":"typo"})
         with self.assertRaises(SystemExit):env.validate({**base,"EDGE_TTS_ACCOUNT_MODE":"registered"})
-        values={**base,"EDGE_TTS_ACCOUNT_MODE":"registered",**{k:"test" for k in env.SMTP},"EDGE_TTS_SMTP_PORT":"587"}
+        values={**base,"EDGE_TTS_ACCOUNT_MODE":"registered",**{k:"test" for k in env.SMTP},"EDGE_TTS_SMTP_PORT":"587","EDGE_TTS_GOOGLE_CLIENT_ID":"1234567890-example.apps.googleusercontent.com"}
         self.assertEqual(env.validate(values),"registered")
+        with self.assertRaises(SystemExit):env.validate({**values,"EDGE_TTS_GOOGLE_CLIENT_ID":"invalid"})
         with self.assertRaises(SystemExit):env.validate({**values,"EDGE_TTS_SMTP_PORT":"25"})
         with self.assertRaises(SystemExit):env.parse("EDGE_TTS_SMTP_PASSWORD='secret'\n")
         with self.assertRaises(SystemExit):env.parse("FOO=one\nFOO=two\n")

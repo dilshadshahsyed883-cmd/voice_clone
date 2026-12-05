@@ -14,7 +14,7 @@ EXPECTED = {
     "EDGE_TTS_ACCESS_MODE": "public",
 }
 SMTP={"EDGE_TTS_SMTP_HOST","EDGE_TTS_SMTP_FROM","EDGE_TTS_SMTP_USER","EDGE_TTS_SMTP_PASSWORD","EDGE_TTS_SMTP_PORT"}
-OPTIONAL={"EDGE_TTS_ACCOUNT_MODE","EDGE_TTS_BASIC_VOICES"}
+OPTIONAL={"EDGE_TTS_ACCOUNT_MODE","EDGE_TTS_BASIC_VOICES","EDGE_TTS_GOOGLE_CLIENT_ID"}
 
 def private_file(path):
     if path.is_symlink() or not path.is_file():
@@ -49,6 +49,8 @@ def validate(values):
         raise SystemExit("Registered mode requires TLS SMTP configuration")
     if "EDGE_TTS_BASIC_VOICES" in values and not re.fullmatch(r"[A-Za-z0-9-]{1,100}(,[A-Za-z0-9-]{1,100})*",values["EDGE_TTS_BASIC_VOICES"]):
         raise SystemExit("Invalid basic voice configuration")
+    if "EDGE_TTS_GOOGLE_CLIENT_ID" in values and not re.fullmatch(r"[A-Za-z0-9._-]{20,256}",values["EDGE_TTS_GOOGLE_CLIENT_ID"]):
+        raise SystemExit("Invalid Google OAuth client ID")
     return mode
 
 def check_approval(text,sha):

@@ -49,6 +49,12 @@ def migrate(db):
         """CREATE TABLE IF NOT EXISTS account_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT REFERENCES accounts(id),
         event TEXT NOT NULL, created_at INTEGER NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS account_identities (
+        provider TEXT NOT NULL CHECK(provider='google'), subject TEXT NOT NULL,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL, PRIMARY KEY(provider,subject), UNIQUE(account_id,provider))""",
+        """CREATE TABLE IF NOT EXISTS google_login_nonces (
+        nonce_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)""",
     ):
         db.execute(statement)
 
@@ -100,6 +106,84 @@ class Accounts:
     def __init__(self, store, mailer):
         self.store, self.mailer = store, mailer
         self.dummy_hash = password_hash(secrets.token_urlsafe(32))
+
+    def issue_google_nonce(self):
+        nonce=secrets.token_urlsafe(32)
+        t=stamp()
+        with self.store.tx() as db:
+            db.execute("DELETE FROM google_login_nonces WHERE expires_at<=?",(t,))
+            db.execute("INSERT INTO google_login_nonces VALUES(?,?)",(digest(nonce),t+600))
+        return nonce
+
+    def consume_google_nonce(self, nonce):
+        if not isinstance(nonce,str) or not TOKEN.fullmatch(nonce):
+            return False
+        with self.store.tx() as db:
+            row=db.execute("SELECT expires_at FROM google_login_nonces WHERE nonce_hash=?",(digest(nonce),)).fetchone()
+            db.execute("DELETE FROM google_login_nonces WHERE nonce_hash=?",(digest(nonce),))
+            return bool(row and row["expires_at"]>stamp())
+
+    def google_login(self,email,name,subject,attribution_kind=None,attribution_code=None,utm_source=None,utm_campaign=None):
+        email=normalize_email(email)
+        subject=subject.strip() if isinstance(subject,str) else ""
+        name=" ".join((name or "").split())[:100] or email.split("@",1)[0]
+        if not subject or len(subject)>255:
+            raise Invalid("Invalid Google account")
+        self.throttle("google_login",email,20)
+        token=secrets.token_urlsafe(32)
+        t=stamp()
+        age=SHORT_AGE
+        # Google-only accounts receive an unpredictable unusable password hash.
+        # A user may later set a password through the normal verified-email reset flow.
+        unusable_password=secrets.token_hex(16)+":"+secrets.token_hex(32)
+        try:
+            with self.store.tx() as db:
+                identity=db.execute("""SELECT a.* FROM account_identities i
+                    JOIN accounts a ON a.id=i.account_id
+                    WHERE i.provider='google' AND i.subject=?""",(subject,)).fetchone()
+                if identity:
+                    row=identity
+                    if row["suspended"] or row["role"]=="admin":
+                        raise Denied("This account must use administrator sign-in")
+                    if row["email"]!=email:
+                        conflict=db.execute("SELECT id FROM accounts WHERE email=?",(email,)).fetchone()
+                        if conflict and conflict["id"]!=row["id"]:
+                            raise Denied("This Google email is already linked to another account")
+                        db.execute("UPDATE accounts SET email=? WHERE id=?",(email,row["id"]))
+                        audit(db,row["id"],"google_email_updated")
+                    account_id=row["id"]
+                else:
+                    row=db.execute("SELECT * FROM accounts WHERE email=?",(email,)).fetchone()
+                    if row:
+                        if row["suspended"] or row["role"]=="admin":
+                            raise Denied("This account must use administrator sign-in")
+                        account_id=row["id"]
+                        if row["verified_at"] is None:
+                            db.execute("UPDATE accounts SET verified_at=? WHERE id=?",(t,account_id))
+                            db.execute("DELETE FROM account_tokens WHERE account_id=? AND purpose='verify'",(account_id,))
+                            from .rewards import verified
+                            verified(db,account_id)
+                    else:
+                        account_id="acct-"+uuid.uuid4().hex
+                        code="EDGE"+secrets.token_hex(12).upper()
+                        db.execute("""INSERT INTO accounts
+                            (id,email,name,password_hash,verified_at,created_at,referral_code)
+                            VALUES(?,?,?,?,?,?,?)""",
+                            (account_id,email,name,unusable_password,t,t,code))
+                        db.execute("INSERT INTO account_subscriptions(account_id,assigned_at) VALUES(?,?)",(account_id,t))
+                        from .rewards import attribute, verified
+                        attribute(db,account_id,attribution_kind,attribution_code)
+                        from .marketing import attribute as campaign_attribute
+                        campaign_attribute(db,account_id,utm_source,utm_campaign)
+                        verified(db,account_id)
+                        audit(db,account_id,"registered_google")
+                    db.execute("INSERT INTO account_identities VALUES('google',?,?,?)",(subject,account_id,t))
+                db.execute("DELETE FROM account_sessions WHERE expires_at<=?",(t,))
+                db.execute("INSERT INTO account_sessions VALUES(?,?,?,?)",(digest(token),account_id,t,t+age))
+                audit(db,account_id,"google_login")
+        except sqlite3.IntegrityError as exc:
+            raise Denied("This account is already linked to a different Google identity") from exc
+        return token,age
 
     def throttle(self, action, subject, limit=6, window=900):
         key=digest(subject)

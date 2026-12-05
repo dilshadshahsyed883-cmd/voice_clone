@@ -46,6 +46,8 @@ class SecurityTests(unittest.TestCase):
         result=self.c.get("/")
         self.assertEqual(result.headers["x-frame-options"],"DENY")
         self.assertIn("frame-ancestors 'none'",result.headers["content-security-policy"])
+        self.assertIn("https://accounts.google.com/gsi/client",result.headers["content-security-policy"])
+        self.assertEqual(result.headers["cross-origin-opener-policy"],"same-origin-allow-popups")
         self.assertIn("max-age=31536000",result.headers["strict-transport-security"])
 
     def test_paid_cache_is_not_authority(self):
