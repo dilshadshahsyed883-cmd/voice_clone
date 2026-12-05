@@ -154,7 +154,7 @@ def install(app,get_accounts,web):
         try:
             from google.auth.transport.requests import Request as GoogleRequest
             from google.oauth2 import id_token
-            claims=id_token.verify_oauth2_token(body.credential,GoogleRequest(timeout=5),client_id)
+            claims=id_token.verify_oauth2_token(body.credential,GoogleRequest(),client_id)
         except Exception:
             raise HTTPException(401,"Google credential could not be verified")
         if claims.get("nonce")!=nonce:
