@@ -26,7 +26,7 @@ class GoogleSignInTests(unittest.TestCase):
             self.assertTrue(config.json()["enabled"])
             claims={"aud":"test-client-id","iss":"https://accounts.google.com","sub":subject,
                     "email":email,"email_verified":True,"name":name,"nonce":config.json()["nonce"]}
-            with patch("google.oauth2.id_token.verify_oauth2_token",return_value=claims):
+            with patch("google.auth.transport.requests.Request",return_value=object()), patch("google.oauth2.id_token.verify_oauth2_token",return_value=claims):
                 response=self.client.post("/api/account/google",json={"credential":"x"*128})
         return response
 
@@ -63,12 +63,12 @@ class GoogleSignInTests(unittest.TestCase):
         with patch.dict(os.environ,{"EDGE_TTS_GOOGLE_CLIENT_ID":"test-client-id"}):
             config=self.client.get("/api/account/google/config")
             nonce=config.json()["nonce"]
-            with patch("google.oauth2.id_token.verify_oauth2_token",return_value={
+            with patch("google.auth.transport.requests.Request",return_value=object()), patch("google.oauth2.id_token.verify_oauth2_token",return_value={
                 "aud":"test-client-id","iss":"https://accounts.google.com","sub":"sub","email":"bad@example.com",
                 "email_verified":True,"name":"Bad","nonce":"wrong"}):
                 bad=self.client.post("/api/account/google",json={"credential":"x"*128})
             self.assertEqual(bad.status_code,401)
-            with patch("google.oauth2.id_token.verify_oauth2_token",return_value={
+            with patch("google.auth.transport.requests.Request",return_value=object()), patch("google.oauth2.id_token.verify_oauth2_token",return_value={
                 "aud":"test-client-id","iss":"https://accounts.google.com","sub":"sub","email":"ok@example.com",
                 "email_verified":True,"name":"OK","nonce":nonce}):
                 good=self.client.post("/api/account/google",json={"credential":"x"*128})

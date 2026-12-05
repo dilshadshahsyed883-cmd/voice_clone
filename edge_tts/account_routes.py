@@ -155,7 +155,9 @@ def install(app,get_accounts,web):
             from google.auth.transport.requests import Request as GoogleRequest
             from google.oauth2 import id_token
             claims=id_token.verify_oauth2_token(body.credential,GoogleRequest(),client_id)
-        except Exception:
+        except Exception as exc:
+            import logging
+            logging.getLogger("edge_tts.google").warning("Google ID token verification failed: %s",type(exc).__name__)
             raise HTTPException(401,"Google credential could not be verified")
         if claims.get("nonce")!=nonce:
             raise HTTPException(401,"Google sign-in request expired; refresh and try again")
