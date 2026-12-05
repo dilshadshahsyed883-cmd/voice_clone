@@ -1,7 +1,7 @@
 name: Edge TTS source tests (no deployment)
 on:
   push:
-    branches: [main]
+    branches: [main, edge-tts-improvement]
     paths:
       - 'edge_tts/**'
       - '.github/workflows/edge-tts-source-tests.yml'
