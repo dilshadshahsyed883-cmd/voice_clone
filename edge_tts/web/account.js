@@ -5,7 +5,7 @@ const params=new URLSearchParams(location.search);
 const attribution=[...params].find(([k,v])=>["ref","aff"].includes(k)&&/^[A-Za-z0-9]{1,64}$/.test(v));
 if(attribution){$("attribution-note").hidden=false;$("attribution-note").textContent="Invitation detected. It applies only when you register a new account.";}
 async function api(path,body){const options={cache:"no-store",headers:{Accept:"application/json"}};if(body!==undefined){options.method="POST";options.headers["Content-Type"]="application/json";options.body=JSON.stringify(body)}const r=await fetch("/api/"+path,options);let result={};try{result=await r.json()}catch(_){}if(!r.ok)throw Error(typeof result.detail==="string"?result.detail:"Request failed ("+r.status+")");return result}
-function show(next){mode=next;const login=mode==="login",reg=mode==="register",verify=mode==="verify",recover=mode==="recover";
+function show(next){mode=next;const login=mode==="login",reg=mode==="register",verify=mode==="verify",recover=mode==="recover";$("google-auth").hidden=!(googleEnabled&&(login||reg));
 $("heading").textContent=login?"Sign in":reg?"Create account":verify?"Verify email":"Reset password";
 $("name-row").hidden=!reg;$("email-row").hidden=false;$("password-row").hidden=verify;$("otp-row").hidden=!login;$("remember-row").hidden=!login;$("token-row").hidden=!(verify||recover);$("request").hidden=!(verify||recover);
 $("password").autocomplete=login?"current-password":"new-password";$("password").minLength=login?1:12;
@@ -77,7 +77,26 @@ $("logout-all").onclick=()=>{if(window.confirm("Sign out all devices?"))action(a
 function theme(value){document.documentElement.dataset.theme=value;$("account-theme").textContent=value==="dark"?"☀":"☾"}
 try{theme(localStorage.getItem("edge-theme")||"light")}catch(_){theme("light")}
 $("account-theme").onclick=()=>{const next=document.documentElement.dataset.theme==="dark"?"light":"dark";theme(next);try{localStorage.setItem("edge-theme",next)}catch(_){}};
+let googleEnabled=false;
+async function initGoogle(){
+ try{
+  const config=await api("account/google/config");
+  if(!config.enabled||!window.google||!window.google.accounts||!window.google.accounts.id)return;
+  window.google.accounts.id.initialize({client_id:config.client_id,nonce:config.nonce,callback:async response=>{
+   await action(async()=>{
+    if(!response||!response.credential)throw Error("Google did not return a sign-in credential.");
+    await api("account/google",{credential:response.credential,...(attribution?{attribution_kind:attribution[0]==="ref"?"referral":"affiliate",attribution_code:attribution[1]}:{}),...Object.fromEntries(["utm_source","utm_campaign"].filter(k=>/^[a-z0-9][a-z0-9_-]{0,63}$/.test(params.get(k)||"")).map(k=>[k,params.get(k)]))});
+    location.replace("/");
+   });
+  }});
+  $("google-signin").replaceChildren();
+  window.google.accounts.id.renderButton($("google-signin"),{type:"standard",theme:"outline",size:"large",text:"continue_with",shape:"rectangular",width:320});
+  googleEnabled=true;
+  $("google-auth").hidden=!(mode==="login"||mode==="register");
+ }catch(e){$("google-auth").hidden=true;console.warn("Google Sign-In unavailable:",e.message)}
+}
 show(attribution||params.get("mode")==="register"?"register":"login");
+initGoogle();
 api("session").then(async s=>{if(s.mode!=="registered"){location.replace("/");return}if(!s.ok||!s.account)return;account=s.account;
 $("profile").hidden=false;$("auth").hidden=true;$("workspace-navigation").hidden=false;$("header-plan").hidden=false;$("header-plan").textContent=account.plan;$("account-layout").classList.add("signed-in");fillProfile();activateTab(new URLSearchParams(location.search).get("tab")||"subscription");
 if(workspaceTab==="subscription")await loadSubscription();if(workspaceTab==="rewards")await loadRewards();

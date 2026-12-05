@@ -326,7 +326,8 @@ def create_app(data_root=None, public_origin=None, catalog=None, renderer=render
         response.headers["Permissions-Policy"]="camera=(), microphone=(), geolocation=()"
         if origin.startswith("https://"): response.headers["Strict-Transport-Security"]="max-age=31536000"
         response.headers["Referrer-Policy"]="no-referrer"
-        response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self'; connect-src 'self' https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        response.headers["Cross-Origin-Opener-Policy"]="same-origin-allow-popups"
         if request.url.path in ("/","/account","/generate") or request.url.path.startswith("/admin") or request.url.path.startswith(("/api/","/s/")): response.headers["Cache-Control"]="no-store"
         return response
 

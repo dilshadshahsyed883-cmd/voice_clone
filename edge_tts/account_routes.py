@@ -29,6 +29,13 @@ class Login(Email):
     remember:bool=False
     otp:str=Field(default="",max_length=6)
 
+class GoogleLogin(Strict):
+    credential:str=Field(min_length=100,max_length=8192)
+    attribution_kind:Literal["referral","affiliate"]|None=None
+    attribution_code:str|None=Field(default=None,max_length=64)
+    utm_source:str|None=Field(default=None,max_length=64)
+    utm_campaign:str|None=Field(default=None,max_length=64)
+
 class Code(Strict):
     token:str=Field(min_length=43,max_length=43)
 
@@ -119,6 +126,55 @@ def install(app,get_accounts,web):
     @app.get("/account")
     def account_page():
         return FileResponse(web/"account.html",media_type="text/html")
+
+    google_nonce_cookie="__Host-edge_google_nonce"
+
+    @app.get("/api/account/google/config")
+    def google_config():
+        import os
+        client_id=os.environ.get("EDGE_TTS_GOOGLE_CLIENT_ID","").strip()
+        if not client_id:
+            return JSONResponse({"enabled":False},headers={"Cache-Control":"no-store"})
+        nonce=accounts().issue_google_nonce()
+        response=JSONResponse({"enabled":True,"client_id":client_id,"nonce":nonce},
+                               headers={"Cache-Control":"no-store"})
+        response.set_cookie(google_nonce_cookie,nonce,max_age=600,secure=True,httponly=True,
+                            samesite="lax",path="/")
+        return response
+
+    @app.post("/api/account/google")
+    def google_login(body:GoogleLogin,request:Request):
+        import os
+        client_id=os.environ.get("EDGE_TTS_GOOGLE_CLIENT_ID","").strip()
+        if not client_id:
+            raise HTTPException(503,"Google Sign-In is not configured")
+        nonce=request.cookies.get(google_nonce_cookie,"")
+        if not nonce:
+            raise HTTPException(401,"Refresh the page and try Google Sign-In again")
+        try:
+            from google.auth.transport.requests import Request as GoogleRequest
+            from google.oauth2 import id_token
+            claims=id_token.verify_oauth2_token(body.credential,GoogleRequest(timeout=5),client_id)
+        except Exception:
+            raise HTTPException(401,"Google credential could not be verified")
+        if claims.get("nonce")!=nonce:
+            raise HTTPException(401,"Google sign-in request expired; refresh and try again")
+        if claims.get("email_verified") is not True:
+            raise HTTPException(401,"Google must verify your email address")
+        email=claims.get("email")
+        subject=claims.get("sub")
+        name=claims.get("name") or claims.get("given_name") or ""
+        if not isinstance(email,str) or not isinstance(subject,str):
+            raise HTTPException(401,"Google account information is incomplete")
+        if not accounts().consume_google_nonce(nonce):
+            raise HTTPException(401,"Google sign-in request was already used or expired")
+        token,age=accounts().google_login(email,name,subject,body.attribution_kind,
+                                          body.attribution_code,body.utm_source,body.utm_campaign)
+        response=JSONResponse({"ok":True},headers={"Cache-Control":"no-store"})
+        response.set_cookie(COOKIE,token,max_age=age,secure=True,httponly=True,samesite="lax",path="/")
+        response.delete_cookie(COOKIE_NAME,path="/",secure=True,httponly=True,samesite="lax")
+        response.delete_cookie(google_nonce_cookie,path="/",secure=True,httponly=True,samesite="lax")
+        return response
 
     @app.post("/api/account/register",status_code=202)
     def register(body:Register):
