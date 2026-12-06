@@ -1,0 +1,99 @@
+name: Automatic test workflow history retention
+
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview deletions without deleting anything
+        type: boolean
+        default: true
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: voice-clone-test-history-retention
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - name: Clean expired test-only runs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import subprocess
+          import time
+
+          base = "repos/" + os.environ["REPO"] + "/actions"
+          dry = os.environ.get("DRY_RUN", "").lower() == "true"
+          now = dt.datetime.now(dt.timezone.utc)
+          days = {"success": 7, "failure": 7, "cancelled": 1}
+          # Explicit test-only allowlist. Never delete image build histories.
+          safe_paths = {
+              "deployment-contract.yml",
+              "edge-tts-source-tests.yml",
+              "omnivoice-gpu-tests.yml",
+              "omnivoice-source-tests.yml",
+          }
+          safe_names = {
+              "qwen-unit-tests",
+          }
+
+          def api(*args):
+              return json.loads(subprocess.check_output(
+                  ["gh", "api", *args], text=True))
+
+          def eligible(run):
+              path = run.get("path", "").split("@", 1)[0].rsplit("/", 1)[-1]
+              if path not in safe_paths and run.get("name") not in safe_names:
+                  return False
+              conclusion = run.get("conclusion")
+              if run.get("status") != "completed" or conclusion not in days:
+                  return False
+              updated = dt.datetime.fromisoformat(
+                  run["updated_at"].replace("Z", "+00:00"))
+              return now - updated >= dt.timedelta(days=days[conclusion])
+
+          pages = api("--paginate", "--slurp", f"{base}/runs?per_page=100")
+          candidates = {run["id"]: run.get("name", "")
+                        for page in pages
+                        for run in page.get("workflow_runs", [])
+                        if eligible(run)}
+          print(f"Eligible test runs: {len(candidates)}; dry run: {dry}")
+          deleted = protected = 0
+          failures = []
+          for run_id, name in candidates.items():
+              endpoint = f"{base}/runs/{run_id}"
+              try:
+                  if not eligible(api(endpoint)):
+                      continue
+                  artifacts = api(f"{endpoint}/artifacts?per_page=1")
+                  if artifacts.get("total_count", 0) > 0:
+                      protected += 1
+                      continue
+                  print(f"{'Would delete' if dry else 'Deleting'} {run_id}: {name}", flush=True)
+                  if dry:
+                      continue
+                  subprocess.run(["gh", "api", "--method", "DELETE", endpoint],
+                                 check=True)
+                  deleted += 1
+                  time.sleep(0.3)
+              except subprocess.CalledProcessError:
+                  failures.append(run_id)
+          print(f"Deleted: {deleted}; artifact-protected: {protected}; errors: {len(failures)}")
+          if failures:
+              raise SystemExit(f"Preserved after API errors: {failures}")
+          PY
